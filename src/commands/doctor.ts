@@ -1,0 +1,137 @@
+import { BUILTIN_AGENTS } from '../core/config-schema.js';
+import {
+  fileExists,
+  readNodesConfig,
+  readProjectsConfig,
+  readTeamConfig
+} from '../core/config-store.js';
+import { getTeamPaths } from '../core/paths.js';
+import { inspectRcFlowRepo } from '../core/rc-flow-bridge.js';
+import {
+  SystemCommandRunner,
+  type CommandRunner
+} from '../drivers/command-runner.js';
+
+export interface DoctorCheck {
+  name: string;
+  ok: boolean;
+  detail: string;
+}
+
+export interface DoctorReport {
+  ok: boolean;
+  checks: DoctorCheck[];
+}
+
+async function checkBinary(
+  runner: CommandRunner,
+  bin: string,
+  versionArg = '--version'
+): Promise<{ ok: boolean; detail: string }> {
+  const res = await runner.run(bin, [versionArg], { timeoutMs: 5000 });
+  if (res.exitCode === 0) {
+    const firstLine = (res.stdout || res.stderr).split(/\r?\n/)[0]?.trim() ?? 'ok';
+    return { ok: true, detail: firstLine };
+  }
+  return { ok: false, detail: 'not found in PATH' };
+}
+
+export async function runDoctor(opts: {
+  home?: string;
+  skipSsh?: boolean;
+  runner?: CommandRunner;
+} = {}): Promise<DoctorReport> {
+  const runner = opts.runner ?? new SystemCommandRunner();
+  const paths = getTeamPaths(opts.home);
+  const checks: DoctorCheck[] = [];
+
+  const major = Number(process.versions.node.split('.')[0] ?? '0');
+  checks.push({
+    name: 'node',
+    ok: major >= 22,
+    detail: `v${process.versions.node} (requires >= 22 for node:sqlite)`
+  });
+
+  const hqReady = await fileExists(paths.config);
+  checks.push({
+    name: 'hq',
+    ok: hqReady,
+    detail: hqReady ? paths.home : `Not initialized (${paths.home}); run "rc-team init"`
+  });
+
+  const config = await readTeamConfig(paths);
+  const hcCheck = await checkBinary(runner, config.herdr);
+  checks.push({
+    name: `herdr (${config.herdr})`,
+    ok: hcCheck.ok,
+    detail: hcCheck.detail
+  });
+
+  const detectedAgents: string[] = [];
+  for (const agent of BUILTIN_AGENTS) {
+    const res = await checkBinary(runner, agent);
+    if (res.ok) detectedAgents.push(agent);
+  }
+  checks.push({
+    name: 'agents',
+    ok: detectedAgents.length > 0,
+    detail:
+      detectedAgents.length > 0
+        ? `available: ${detectedAgents.join(', ')} (default: ${config.agent})`
+        : 'none of claude/codex/copilot/agy found in PATH'
+  });
+
+  const ghCheck = await checkBinary(runner, 'gh');
+  const glabCheck = await checkBinary(runner, 'glab');
+  const linearKey = Boolean(process.env['LINEAR_API_KEY']);
+  checks.push({
+    name: 'adapters',
+    ok: true,
+    detail: `gh=${ghCheck.ok ? 'yes' : 'no'}, glab=${glabCheck.ok ? 'yes' : 'no'}, LINEAR_API_KEY=${linearKey ? 'set' : 'unset'}`
+  });
+
+  const projects = await readProjectsConfig(paths);
+  for (const [slug, entry] of Object.entries(projects.projects)) {
+    const exists = await fileExists(entry.path);
+    if (!exists) {
+      checks.push({
+        name: `project:${slug}`,
+        ok: false,
+        detail: `missing directory ${entry.path}`
+      });
+      continue;
+    }
+    const snap = await inspectRcFlowRepo(entry.path);
+    checks.push({
+      name: `project:${slug}`,
+      ok: true,
+      detail: `${entry.path} (tracker=${entry.tracker}, forge=${entry.forge}, rc-flow=${snap.initialized ? 'yes' : 'no'})`
+    });
+  }
+
+  if (!opts.skipSsh) {
+    const nodes = await readNodesConfig(paths);
+    for (const [name, entry] of Object.entries(nodes.nodes)) {
+      if (entry.transport !== 'ssh') continue;
+      const host = entry.host ?? name;
+      const res = await runner.run(
+        'ssh',
+        ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=3', host, 'echo ok'],
+        { timeoutMs: 5000 }
+      );
+      checks.push({
+        name: `node:${name}`,
+        ok: res.exitCode === 0,
+        detail:
+          res.exitCode === 0
+            ? `ssh ${host} reachable (caps: ${entry.caps.join(',')})`
+            : `ssh ${host} unreachable`
+      });
+    }
+  }
+
+  const ok = checks
+    .filter((c) => c.name === 'node' || c.name === 'hq')
+    .every((c) => c.ok);
+  return { ok, checks };
+}

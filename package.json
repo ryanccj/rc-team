@@ -1,0 +1,72 @@
+{
+  "name": "rc-team",
+  "version": "0.1.0",
+  "description": "Virtual engineering team orchestration and cross-project state manager for rc-flow and Herdr",
+  "type": "module",
+  "license": "MIT",
+  "author": "Ryan Chung",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ryanccj/rc-team.git"
+  },
+  "homepage": "https://github.com/ryanccj/rc-team#readme",
+  "bugs": {
+    "url": "https://github.com/ryanccj/rc-team/issues"
+  },
+  "keywords": [
+    "rc-team",
+    "rc-flow",
+    "herdr",
+    "multi-agent",
+    "claude-code",
+    "codex",
+    "copilot",
+    "antigravity",
+    "sqlite"
+  ],
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "bin": {
+    "rc-team": "./bin/rc-team.js",
+    "rct": "./bin/rc-team.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "bin",
+    "dist",
+    "templates",
+    "README.md",
+    "README_zh.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "clean:dist": "node -e \"import('node:fs').then((fs) => fs.rmSync('dist', { recursive: true, force: true }))\"",
+    "build": "npm run clean:dist && tsc -p tsconfig.build.json",
+    "dev": "tsc -p tsconfig.build.json --watch",
+    "lint": "eslint src tests",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "prepublishOnly": "npm run typecheck && npm run lint && npm test && npm run build"
+  },
+  "dependencies": {
+    "chalk": "^5.4.1",
+    "commander": "^13.1.0",
+    "yaml": "^2.7.0",
+    "zod": "^3.24.2"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.22.0",
+    "@types/node": "^22.13.10",
+    "eslint": "^9.22.0",
+    "typescript": "^5.8.2",
+    "typescript-eslint": "^8.26.1",
+    "vitest": "^3.0.9"
+  }
+}

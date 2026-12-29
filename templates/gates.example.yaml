@@ -1,0 +1,19 @@
+# Policy decisions: "allow" (autonomous) or "ask" (pause for human Lead)
+engineering:
+  require_lint: true
+  max_files: 15
+  block_breaking: true
+  block_deps: true
+  sensitive:
+    - "migrations/**"
+    - "k8s/**"
+    - "infra/**"
+    - "**/auth/**"
+    - "**/.env*"
+
+external:
+  comment: ask
+  sync: allow
+  merge: ask
+  email: ask
+  gpu: ask

@@ -1,0 +1,11 @@
+# Default agent harness: claude | codex | copilot | agy
+agent: claude
+herdr: hc
+# Max concurrent execution workers (dev + ds only; read-only `qa` is exempt to prevent deadlocks)
+max_workers: 3
+
+# Per-role overrides (managed conveniently via `rc-team use <role> <agent>`)
+roles: {}
+
+# Optional custom CLI command definitions
+agents: {}

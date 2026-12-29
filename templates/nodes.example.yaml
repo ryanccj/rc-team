@@ -1,0 +1,16 @@
+nodes:
+  local:
+    transport: local
+    caps:
+      - cpu
+      - git
+    herdr: hc
+  # Example remote GPU cluster node (configure host alias in ~/.ssh/config):
+  # gpu-01:
+  #   transport: ssh
+  #   host: jupyter-gpu-node
+  #   caps:
+  #     - gpu
+  #     - cuda
+  #   herdr: hc
+  #   max_jobs: 1   # Optional per-node concurrency cap (prevents overlapping GPU runs)
