@@ -818,7 +818,7 @@ export function buildProgram(): Command {
     .argument('[role]', 'Optional single role to target (pm|tm)')
     .option('--pm <agent>', 'Override agent CLI for PM')
     .option('--tm <agent>', 'Override agent CLI for TM')
-    .option('--layout <mode>', `Window layout for herdr-app (${LAYOUT_MODES.join('|')})`)
+    .option('--layout <mode>', `Pane layout for herdr-app / hc-tui (${LAYOUT_MODES.join('|')})`)
     .option('--restart', 'Restart target pane(s) even if already running')
     .option('--greet', 'Send an optional startup greeting prompt after launch')
     .action(
@@ -868,6 +868,12 @@ export function buildProgram(): Command {
         }
         if (res.arrangedInApp) {
           console.log(chalk.cyan(`Arranged in herdr-app (layout=${res.layout}).`));
+        } else if (res.arrangedViaLabels) {
+          console.log(
+            chalk.cyan(
+              `Arranged via herdr-core labels (layout=${res.layout}). Open panes in "hc-tui" or run "rct attach pm" / "rct attach tm".`
+            )
+          );
         } else if (res.layout !== 'headless') {
           console.log(
             chalk.dim('Headless mode: open panes via "hc-tui", "hc", or "rct attach pm" / "rct attach tm".')

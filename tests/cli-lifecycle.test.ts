@@ -310,4 +310,109 @@ describe('rc-team HQ lifecycle (init -> use -> project/node -> up/spawn -> updat
       /releases\.herdr\.dev\/core\/install\.sh/
     );
   });
+
+  it('arranges PM and TM via herdr.tab/herdr.title labels for hc-tui and switches tab <-> split in place', async () => {
+    const home = await makeTempDir('rc-team-hctui-layout-');
+    await runInit({ home });
+
+    const calls: string[][] = [];
+    const liveTerminals: Array<{
+      address: string;
+      name: string;
+      agent: string;
+      state: string;
+      status: string;
+    }> = [];
+
+    const runner: CommandRunner = {
+      async run(file, args) {
+        calls.push([file, ...args]);
+        if (file === 'herdr-app') {
+          return { exitCode: 127, stdout: '', stderr: 'not found' };
+        }
+        if (args[0] === '--version') {
+          return { exitCode: 0, stdout: 'hc 0.12.0\n', stderr: '' };
+        }
+        if (args[0] === 'ls') {
+          return {
+            exitCode: 0,
+            stdout: JSON.stringify({ terminals: liveTerminals }),
+            stderr: ''
+          };
+        }
+        if (args[0] === 'run') {
+          const nameIdx = args.indexOf('--name');
+          const name = nameIdx >= 0 ? args[nameIdx + 1]! : 'pane';
+          const addr = name === 'pm' ? 't1' : 't2';
+          liveTerminals.push({
+            address: addr,
+            name,
+            agent: 'claude',
+            state: 'live',
+            status: 'idle'
+          });
+          return { exitCode: 0, stdout: `${addr}\n`, stderr: '' };
+        }
+        return { exitCode: 0, stdout: 'ok\n', stderr: '' };
+      }
+    };
+
+    // 1. Fresh launch with layout=tab passes distinct herdr.tab labels on spawn
+    const upTab = await runUp({ home, layout: 'tab', runner });
+    expect(upTab.arrangedInApp).toBe(false);
+    expect(upTab.arrangedViaLabels).toBe(true);
+    const pmRun = calls.find((c) => c[0] === 'hc' && c[1] === 'run' && c.includes('pm'));
+    const tmRun = calls.find((c) => c[0] === 'hc' && c[1] === 'run' && c.includes('tm'));
+    expect(pmRun).toContain('herdr.tab=PM');
+    expect(pmRun).toContain('herdr.title=PM');
+    expect(tmRun).toContain('herdr.tab=TM');
+    expect(tmRun).toContain('herdr.title=TM');
+    // No redundant hc label calls needed on fresh spawn
+    expect(calls.some((c) => c[0] === 'hc' && c[1] === 'label')).toBe(false);
+
+    // 2. Live switch to layout=split updates both panes via hc label without restarting
+    calls.length = 0;
+    const upSplit = await runUp({ home, layout: 'split', runner });
+    expect(upSplit.panes.every((p) => p.action === 'reused')).toBe(true);
+    expect(upSplit.arrangedViaLabels).toBe(true);
+    expect(calls).toContainEqual([
+      'hc',
+      'label',
+      't1',
+      'herdr.tab=PM | TM',
+      'herdr.title=PM'
+    ]);
+    expect(calls).toContainEqual([
+      'hc',
+      'label',
+      't2',
+      'herdr.tab=PM | TM',
+      'herdr.title=TM'
+    ]);
+
+    // 3. Live switch back to layout=tab separates tabs again via hc label
+    calls.length = 0;
+    const upTabAgain = await runUp({ home, layout: 'tab', runner });
+    expect(upTabAgain.panes.every((p) => p.action === 'reused')).toBe(true);
+    expect(calls).toContainEqual([
+      'hc',
+      'label',
+      't1',
+      'herdr.tab=PM',
+      'herdr.title=PM'
+    ]);
+    expect(calls).toContainEqual([
+      'hc',
+      'label',
+      't2',
+      'herdr.tab=TM',
+      'herdr.title=TM'
+    ]);
+
+    // 4. Headless skips label arrangement
+    calls.length = 0;
+    const upHeadless = await runUp({ home, layout: 'headless', runner });
+    expect(upHeadless.arrangedViaLabels).toBe(false);
+    expect(calls.some((c) => c[0] === 'hc' && c[1] === 'label')).toBe(false);
+  });
 });

@@ -45,6 +45,7 @@ export interface UpResult {
   panes: UpPaneResult[];
   layout: LayoutMode;
   arrangedInApp: boolean;
+  arrangedViaLabels: boolean;
   pruned: string[];
 }
 
@@ -75,6 +76,8 @@ export async function runUp(opts: {
   const driver = new HerdrDriver({ bin: config.herdr, runner: opts.runner });
   await driver.assertAvailable();
   const appDriver = new HerdrAppDriver({ runner: opts.runner });
+  const appAvailable =
+    layout !== 'headless' && (await appDriver.isAvailable());
 
   const targetRoles: PersistentRole[] =
     opts.roles && opts.roles.length > 0 ? opts.roles : ['pm', 'tm'];
@@ -90,7 +93,20 @@ export async function runUp(opts: {
     }
   }
 
+  const willHavePm = targetRoles.includes('pm') || liveByName.has('pm');
+  const willHaveTm = targetRoles.includes('tm') || liveByName.has('tm');
+  const splitPairActive = layout === 'split' && willHavePm && willHaveTm;
+
+  const desiredLabelsFor = (role: PersistentRole): Record<string, string> => {
+    const label = role.toUpperCase();
+    return {
+      'herdr.tab': splitPairActive ? 'PM | TM' : label,
+      'herdr.title': label
+    };
+  };
+
   const results: UpPaneResult[] = [];
+  const spawnedWithLabels = new Map<PersistentRole, Record<string, string>>();
   for (const role of targetRoles) {
     const override = role === 'pm' ? opts.pmAgent : opts.tmAgent;
     const resolved = resolveRoleAgent(config, role, override);
@@ -114,12 +130,21 @@ export async function runUp(opts: {
       await driver.removePane(target);
     }
 
+    const spawnLabels =
+      !appAvailable && layout !== 'headless'
+        ? desiredLabelsFor(role)
+        : undefined;
+
     const spawned = await driver.spawnPane({
       name: role,
       command: resolved.command,
       args: resolved.args,
-      cwd: paths.home
+      cwd: paths.home,
+      labels: spawnLabels
     });
+    if (spawnLabels) {
+      spawnedWithLabels.set(role, spawnLabels);
+    }
 
     let address = spawned.address;
     if (!address) {
@@ -156,23 +181,56 @@ export async function runUp(opts: {
 
   // Resolve current addresses for pm and tm (including an untouched sibling when targeting one role)
   const latestLive = await driver.listPanes();
-  const pmAddr =
-    results.find((r) => r.role === 'pm')?.address ??
-    latestLive.find((p) => p.name === 'pm' && p.lifecycle === 'live')?.address;
-  const tmAddr =
-    results.find((r) => r.role === 'tm')?.address ??
-    latestLive.find((p) => p.name === 'tm' && p.lifecycle === 'live')?.address;
+  const pmLive = latestLive.find((p) => p.name === 'pm' && p.lifecycle === 'live');
+  const tmLive = latestLive.find((p) => p.name === 'tm' && p.lifecycle === 'live');
+  const pmRes = results.find((r) => r.role === 'pm');
+  const tmRes = results.find((r) => r.role === 'tm');
+  const pmAddr = pmRes?.address ?? pmLive?.address;
+  const tmAddr = tmRes?.address ?? tmLive?.address;
 
-  const arrangedInApp = await appDriver.arrangeRolePanes({
-    pmAddr: targetRoles.includes('pm') || layout === 'split' ? pmAddr : undefined,
-    tmAddr: targetRoles.includes('tm') || layout === 'split' ? tmAddr : undefined,
-    layout
-  });
+  const arrangedInApp = appAvailable
+    ? await appDriver.arrangeRolePanes({
+        pmAddr:
+          targetRoles.includes('pm') || layout === 'split' ? pmAddr : undefined,
+        tmAddr:
+          targetRoles.includes('tm') || layout === 'split' ? tmAddr : undefined,
+        layout
+      })
+    : false;
+
+  let arrangedViaLabels = false;
+  if (!arrangedInApp && layout !== 'headless') {
+    const pmTarget = pmAddr ?? (pmRes || pmLive ? 'pm' : undefined);
+    const tmTarget = tmAddr ?? (tmRes || tmLive ? 'tm' : undefined);
+    const hasBothLive = Boolean(pmTarget && tmTarget);
+    const targets: Array<{ role: PersistentRole; target?: string }> = [
+      { role: 'pm', target: pmTarget },
+      { role: 'tm', target: tmTarget }
+    ];
+    for (const entry of targets) {
+      if (!entry.target) continue;
+      const roleLabel = entry.role.toUpperCase();
+      const desired: Record<string, string> = {
+        'herdr.tab': layout === 'split' && hasBothLive ? 'PM | TM' : roleLabel,
+        'herdr.title': roleLabel
+      };
+      const already = spawnedWithLabels.get(entry.role);
+      const matchesSpawned =
+        already !== undefined &&
+        already['herdr.tab'] === desired['herdr.tab'] &&
+        already['herdr.title'] === desired['herdr.title'];
+      if (!matchesSpawned) {
+        await driver.setLabels(entry.target, desired);
+      }
+      arrangedViaLabels = true;
+    }
+  }
 
   return {
     panes: results,
     layout,
     arrangedInApp,
+    arrangedViaLabels,
     pruned
   };
 }

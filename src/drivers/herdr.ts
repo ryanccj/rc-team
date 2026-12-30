@@ -43,6 +43,7 @@ export interface SpawnPaneInput {
   command: string;
   args?: string[];
   cwd?: string;
+  labels?: Record<string, string>;
   node?: { name: string; entry: NodeEntry };
 }
 
@@ -205,6 +206,11 @@ export class HerdrDriver {
     }
     if (input.cwd) {
       args.push('--cwd', input.cwd);
+    }
+    if (input.labels) {
+      for (const [key, value] of Object.entries(input.labels)) {
+        args.push('--label', `${key}=${value}`);
+      }
     }
     args.push(input.command, ...(input.args ?? []));
 
@@ -382,6 +388,20 @@ export class HerdrDriver {
       );
     }
     return res.stdout;
+  }
+
+  async setLabels(
+    target: string,
+    labels: Record<string, string>
+  ): Promise<void> {
+    const pairs = Object.entries(labels).map(([k, v]) => `${k}=${v}`);
+    if (pairs.length === 0) return;
+    const res = await this.runner.run(this.bin, ['label', target, ...pairs]);
+    if (res.exitCode !== 0) {
+      throw new Error(
+        `Failed setting labels on "${target}": ${formatCommandFailure(res)}`
+      );
+    }
   }
 
   async killPane(target: string): Promise<void> {

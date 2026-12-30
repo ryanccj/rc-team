@@ -235,4 +235,40 @@ describe('HerdrDriver & capability node routing', () => {
       driver.spawnPane({ name: 'pm', command: 'claude', cwd: '/tmp/.team' })
     ).rejects.toThrow(/command exited with code 127/);
   });
+
+  it('passes --label flags on spawnPane and sets labels via hc label', async () => {
+    const runner = new FakeRunner(() => ({ exitCode: 0, stdout: 't5\n', stderr: '' }));
+    const driver = new HerdrDriver({ bin: 'hc', runner });
+
+    await driver.spawnPane({
+      name: 'pm',
+      command: 'claude',
+      cwd: '/tmp/.team',
+      labels: { 'herdr.tab': 'PM', 'herdr.title': 'PM' }
+    });
+    expect(runner.calls[0]?.args).toEqual([
+      'run',
+      '--bg',
+      '--no-parent',
+      '--no-notify',
+      '--outlive-parent',
+      '--name',
+      'pm',
+      '--cwd',
+      '/tmp/.team',
+      '--label',
+      'herdr.tab=PM',
+      '--label',
+      'herdr.title=PM',
+      'claude'
+    ]);
+
+    await driver.setLabels('t5', { 'herdr.tab': 'PM | TM', 'herdr.title': 'PM' });
+    expect(runner.calls[1]?.args).toEqual([
+      'label',
+      't5',
+      'herdr.tab=PM | TM',
+      'herdr.title=PM'
+    ]);
+  });
 });
