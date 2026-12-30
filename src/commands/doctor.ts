@@ -11,6 +11,7 @@ import {
   SystemCommandRunner,
   type CommandRunner
 } from '../drivers/command-runner.js';
+import { HerdrAppDriver } from '../drivers/herdr-app.js';
 
 export interface DoctorCheck {
   name: string;
@@ -52,11 +53,20 @@ export async function runDoctor(opts: {
     detail: `v${process.versions.node} (requires >= 22 for node:sqlite)`
   });
 
-  const hqReady = await fileExists(paths.config);
+  const stateReady = await fileExists(paths.config);
   checks.push({
-    name: 'hq',
-    ok: hqReady,
-    detail: hqReady ? paths.home : `Not initialized (${paths.home}); run "rc-team init"`
+    name: 'state',
+    ok: stateReady,
+    detail: stateReady ? paths.home : `Not initialized (${paths.home}); run "rc-team init"`
+  });
+
+  const agentsReady = await fileExists(paths.agentsMd);
+  checks.push({
+    name: 'AGENTS.md',
+    ok: agentsReady,
+    detail: agentsReady
+      ? paths.agentsMd
+      : 'missing ~/.team/AGENTS.md; run "rc-team init" or "rc-team update"'
   });
 
   const config = await readTeamConfig(paths);
@@ -65,6 +75,16 @@ export async function runDoctor(opts: {
     name: `herdr (${config.herdr})`,
     ok: hcCheck.ok,
     detail: hcCheck.detail
+  });
+
+  const appDriver = new HerdrAppDriver({ runner });
+  const appAvailable = await appDriver.isAvailable();
+  checks.push({
+    name: 'herdr-app',
+    ok: true,
+    detail: appAvailable
+      ? `connected (layout=${config.layout})`
+      : 'not active (TUI / headless hc mode)'
   });
 
   const detectedAgents: string[] = [];
@@ -131,7 +151,7 @@ export async function runDoctor(opts: {
   }
 
   const ok = checks
-    .filter((c) => c.name === 'node' || c.name === 'hq')
+    .filter((c) => c.name === 'node' || c.name === 'state')
     .every((c) => c.ok);
   return { ok, checks };
 }

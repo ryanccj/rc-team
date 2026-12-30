@@ -8,6 +8,9 @@ export interface TeamPaths {
   projects: string;
   nodes: string;
   gates: string;
+  agentsMd: string;
+  claudeMd: string;
+  copilotInstructions: string;
   rolesDir: string;
   adaptersDir: string;
   memoryDir: string;
@@ -33,6 +36,9 @@ export function getTeamPaths(explicitHome?: string): TeamPaths {
     projects: path.join(home, 'projects.yaml'),
     nodes: path.join(home, 'nodes.yaml'),
     gates: path.join(home, 'gates.yaml'),
+    agentsMd: path.join(home, 'AGENTS.md'),
+    claudeMd: path.join(home, 'CLAUDE.md'),
+    copilotInstructions: path.join(home, '.github', 'copilot-instructions.md'),
     rolesDir: path.join(home, 'roles'),
     adaptersDir: path.join(home, 'adapters'),
     memoryDir: path.join(home, 'memory'),

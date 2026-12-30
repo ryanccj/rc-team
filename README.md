@@ -67,7 +67,22 @@ rc-team node add gpu-01 --ssh jupyter-gpu-node --caps gpu,cuda --max-jobs 1
 rc-team doctor
 
 # Start persistent PM and TM panes via Herdr (visible in herdr-app or herdr TUI)
+# In herdr-app, this opens labeled "PM" and "TM" tabs instantly (lazy bootstrap via ~/.team/AGENTS.md).
 rc-team up
+```
+
+> **First-time launch note**: The very first time a CLI such as `claude` starts in `~/.team/`, it may pause in `blocked` state asking you to trust the folder once. Approve it once in that tab; on your first message, each pane reads `~/.team/AGENTS.md` + `roles/<role>.md` automatically.
+
+Common pane lifecycle & layout operations:
+
+```bash
+rc-team up --layout split     # Switch live PM + TM into side-by-side panes (no restart)
+rc-team up --layout tab       # Switch back to separate PM and TM tabs (no restart)
+rc-team up tm                 # Reopen TM alone after closing it or typing /exit
+rc-team up tm --restart       # Restart TM with a fresh session or newly selected CLI
+rc-team attach pm             # Interactive attach on remote SSH / herdr TUI servers (Ctrl+\ detaches)
+rc-team down                  # Stop and remove PM/TM panes cleanly
+rc-team clean --worktrees     # Remove finished zombie panes and stale .worktrees/
 ```
 
 To safely upgrade built-in role templates after updating `rc-team` (without overwriting local config, custom edits, memory, or private adapters):
@@ -151,14 +166,17 @@ Custom CLI binaries or extra flags can also be declared under `agents:` in `~/.t
 | `rc-team node add\|list\|remove` | Manage local and remote SSH/GPU nodes in `~/.team/nodes.yaml` |
 | `rc-team doctor [--skip-ssh] [--json]` | Check Node, `hc`, AI CLIs, projects, adapters, and SSH reachability |
 | `rc-team item create\|list\|show\|status\|stage` | Manage Work Items (PM `status` vs TM `stage`) |
-| `rc-team task create\|ready\|claim\|close` | Manage TM execution DAG tasks with atomic claims and unblocking |
+| `rc-team task create\|ready\|claim\|close [--cleanup]` | Manage TM execution DAG tasks with atomic claims, unblocking, and optional pane/worktree cleanup |
+| `rc-team tracker list\|import\|comment\|sync` | Fetch external issues into `ledger.db` or push gated updates back to Linear/GitHub/GitLab/Jira |
 | `rc-team remember <fact> [--scope] [--kind]` | Store cross-session decisions, preferences, or lessons |
 | `rc-team prime [-r <role>] [-p <project>]` | Output compact cross-session context briefing for a role pane |
 | `rc-team gate check\|action [--json]` | Evaluate `~/.team/gates.yaml` (`allow` vs `ask`) |
-| `rc-team up [--pm <cli>] [--tm <cli>]` | Start persistent `pm` and `tm` panes via `hc` |
-| `rc-team down [--all]` | Stop managed PM/TM panes (and optionally active worker panes) |
+| `rc-team up [pm\|tm] [--layout tab\|split\|headless] [--restart]` | Start, reopen, or rearrange persistent PM/TM panes via `hc` (and `herdr-app`) |
+| `rc-team down [pm\|tm] [--all]` | Stop and remove managed PM/TM panes (and optionally active worker panes) |
+| `rc-team attach <pane>` | Attach interactively to a Herdr pane (`Ctrl+\` detaches) |
+| `rc-team clean [--worktrees]` | Remove finished zombie Herdr panes and stale `.worktrees/` |
 | `rc-team status [--json]` | Unified dashboard of items, tasks, `rc-flow` repos, and live `hc` panes |
-| `rc-team spawn -r <role> -p <slug> [-t <id>] [--node] [--caps] [--agent]` | Spawn ephemeral worker pane on a matching local or remote node |
+| `rc-team spawn -r <role> -p <slug> [-t <id>] [--node] [--caps] [--agent]` | Spawn ephemeral worker pane with kickoff brief in `~/.team/inbox/` |
 | `rc-team send <pane> <message> [--force]` | Idle-guarded message delivery to a Herdr pane |
 
 </details>
@@ -194,14 +212,15 @@ Runtime state lives strictly in **`~/.team/`** (overridable via `RC_TEAM_HOME`),
 
 ```text
 ~/.team/
-├── config.yaml         # Global agent default (`claude`), per-role overrides, custom CLI specs
+├── AGENTS.md           # Role identity & lazy-bootstrap instructions for PM/TM (linked by CLAUDE.md & copilot-instructions.md)
+├── config.yaml         # Global agent default (`claude`), layout (`tab|split|headless`), per-role overrides
 ├── projects.yaml       # Allowlisted project folders, tracker/forge mapping, autonomy level
 ├── nodes.yaml          # Local and remote SSH compute nodes with capability tags (`cpu`, `gpu`)
 ├── gates.yaml          # Engineering & external-write gate policies (`allow` vs `ask`)
 ├── roles/              # Installed role templates (`pm.md`, `tm.md`, `qa.md`, `dev.md`, `ds.md`)
 ├── adapters/           # User-local adapters or custom skills (never touched by `rc-team update`)
 ├── memory/             # Cross-project ADRs and durable team notes
-├── inbox/              # Local external issue briefs and tracker summaries
+├── inbox/              # External issue summaries and worker kickoff briefs (`task-<T-ID>.md`)
 ├── ledger.db           # Built-in node:sqlite (WAL) database: `items`, `tasks`, `memories`
 └── ledger.jsonl        # Auto-exported JSONL snapshot for easy backup and inspection
 ```

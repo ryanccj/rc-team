@@ -6,6 +6,7 @@ import { fileExists } from './config-store.js';
 
 export interface RoleManifest {
   version: string;
+  agentsMd?: string;
   roles: Record<string, string>;
 }
 
@@ -35,6 +36,7 @@ export async function readManifest(manifestPath: string): Promise<RoleManifest |
   }
   return {
     version: typeof parsed.version === 'string' ? parsed.version : '0.0.0',
+    ...(typeof parsed.agentsMd === 'string' ? { agentsMd: parsed.agentsMd } : {}),
     roles: parsed.roles
   };
 }

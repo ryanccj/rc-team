@@ -5,13 +5,30 @@ import { runEngineeringGateCheck, runExternalGateCheck } from '../commands/gate.
 import { runInit } from '../commands/init.js';
 import { addNode, listNodes, removeNode } from '../commands/node.js';
 import { addProject, listProjects, removeProject } from '../commands/project.js';
-import { runDown, runSend, runSpawn, runStatus, runUp } from '../commands/runtime.js';
+import {
+  cleanupClosedTaskResources,
+  runAttach,
+  runClean,
+  runDown,
+  runSend,
+  runSpawn,
+  runStatus,
+  runUp,
+  type PersistentRole
+} from '../commands/runtime.js';
+import {
+  runTrackerComment,
+  runTrackerImport,
+  runTrackerList,
+  runTrackerSync
+} from '../commands/tracker.js';
 import { runUpdate } from '../commands/update.js';
 import { runUse } from '../commands/use.js';
 import {
   EXTERNAL_ACTIONS,
   ITEM_STAGES,
   ITEM_STATUSES,
+  LAYOUT_MODES,
   PRIORITIES,
   ROLES,
   TASK_STAGES,
@@ -21,6 +38,7 @@ import {
   type ForgeKind,
   type ItemStage,
   type ItemStatus,
+  type LayoutMode,
   type Priority,
   type RoleName,
   type TaskStage,
@@ -540,11 +558,17 @@ export function buildProgram(): Command {
     .argument('<id>', 'Task ID')
     .option('--failed', 'Mark task as failed instead of done')
     .option('--result <summary>', 'Outcome summary')
+    .option('--cleanup', 'Also stop/remove worker pane and remove temporary worktree')
     .option('--json', 'Output JSON')
     .action(
-      (
+      async (
         id: string,
-        opts: { failed?: boolean; result?: string; json?: boolean }
+        opts: {
+          failed?: boolean;
+          result?: string;
+          cleanup?: boolean;
+          json?: boolean;
+        }
       ) => {
         const res = withLedger((l) =>
           l.closeTask(id, {
@@ -552,13 +576,22 @@ export function buildProgram(): Command {
             result: opts.result
           })
         );
+        const cleaned = opts.cleanup
+          ? await cleanupClosedTaskResources({ taskId: id })
+          : undefined;
         if (opts.json) {
-          console.log(JSON.stringify(res, null, 2));
+          console.log(JSON.stringify({ ...res, cleaned }, null, 2));
           return;
         }
         console.log(chalk.green(`Closed ${id} (${res.task.status})`));
         if (res.unblocked.length > 0) {
           console.log(chalk.cyan(`  unblocked: ${res.unblocked.join(', ')}`));
+        }
+        if (cleaned?.removedPane) {
+          console.log(chalk.dim(`  removed pane: ${cleaned.removedPane}`));
+        }
+        if (cleaned?.removedWorktree) {
+          console.log(chalk.dim(`  removed worktree: ${cleaned.removedWorktree}`));
         }
       }
     );
@@ -660,30 +693,236 @@ export function buildProgram(): Command {
       }
     );
 
-  // --- runtime (up / down / status / spawn / send) ---
+  // --- tracker ---
+  const trackerCmd = program
+    .command('tracker')
+    .description('Sync external issues via configured Linear/GitHub/GitLab/Jira adapter');
+
+  trackerCmd
+    .command('list')
+    .requiredOption('-p, --project <slug>', 'Registered project slug')
+    .option('--limit <n>', 'Max issues to fetch', '20')
+    .option('--json', 'Output JSON')
+    .action(async (opts: { project: string; limit: string; json?: boolean }) => {
+      const issues = await runTrackerList({
+        project: opts.project,
+        limit: Number.parseInt(opts.limit, 10)
+      });
+      if (opts.json) {
+        console.log(JSON.stringify(issues, null, 2));
+        return;
+      }
+      if (issues.length === 0) {
+        console.log(chalk.dim('No external issues returned.'));
+        return;
+      }
+      for (const i of issues) {
+        console.log(
+          `${chalk.cyan(i.ref.padEnd(10))} ${i.status.padEnd(11)} ${i.title}`
+        );
+      }
+    });
+
+  trackerCmd
+    .command('import')
+    .requiredOption('-p, --project <slug>', 'Registered project slug')
+    .argument('<ref>', 'External issue ref (e.g. ENG-42, #12, PROJ-123)')
+    .option('--json', 'Output JSON')
+    .action(async (ref: string, opts: { project: string; json?: boolean }) => {
+      const res = await runTrackerImport({ project: opts.project, ref });
+      if (opts.json) {
+        console.log(JSON.stringify(res, null, 2));
+        return;
+      }
+      const verb = res.created ? 'Imported' : 'Updated';
+      console.log(
+        chalk.green(`${verb} ${res.item.id} <- ${res.issue.ref} (${res.item.status}): ${res.item.title}`)
+      );
+    });
+
+  trackerCmd
+    .command('comment')
+    .argument('<itemId>', 'Work item ID (e.g. WI-001)')
+    .argument('<body>', 'Comment text to post externally')
+    .option('--approved', 'Confirm human Lead approval when gates.yaml returns ask')
+    .option('--json', 'Output JSON')
+    .action(
+      async (
+        itemId: string,
+        body: string,
+        opts: { approved?: boolean; json?: boolean }
+      ) => {
+        const res = await runTrackerComment({
+          itemId,
+          body,
+          approved: opts.approved
+        });
+        if (opts.json) {
+          console.log(JSON.stringify(res, null, 2));
+          return;
+        }
+        if (!res.sent) {
+          console.log(
+            chalk.yellow(
+              `Gate ASK for commenting on ${res.ref}. Re-run with --approved after Lead sign-off.`
+            )
+          );
+          for (const r of res.gate.reasons) console.log(`  - ${r}`);
+          process.exitCode = 2;
+          return;
+        }
+        console.log(chalk.green(`Posted comment to ${res.ref}.`));
+      }
+    );
+
+  trackerCmd
+    .command('sync')
+    .description('Push Work Item PM status back to external tracker (gated by gates.yaml)')
+    .argument('<itemId>', 'Work item ID (e.g. WI-001)')
+    .option('--approved', 'Confirm human Lead approval when gates.yaml returns ask')
+    .option('--json', 'Output JSON')
+    .action(
+      async (
+        itemId: string,
+        opts: { approved?: boolean; json?: boolean }
+      ) => {
+        const res = await runTrackerSync({
+          itemId,
+          approved: opts.approved
+        });
+        if (opts.json) {
+          console.log(JSON.stringify(res, null, 2));
+          return;
+        }
+        if (!res.synced) {
+          console.log(
+            chalk.yellow(
+              `Gate ASK for syncing ${res.ref}. Re-run with --approved after Lead sign-off.`
+            )
+          );
+          for (const r of res.gate.reasons) console.log(`  - ${r}`);
+          process.exitCode = 2;
+          return;
+        }
+        console.log(chalk.green(`Synced ${res.ref} -> ${res.status}.`));
+      }
+    );
+
+  // --- runtime (up / down / attach / clean / status / spawn / send) ---
   program
     .command('up')
-    .description('Start persistent PM and TM panes in ~/.team via Herdr (hc)')
+    .description('Start or rearrange persistent PM and TM panes via Herdr (hc)')
+    .argument('[role]', 'Optional single role to target (pm|tm)')
     .option('--pm <agent>', 'Override agent CLI for PM')
     .option('--tm <agent>', 'Override agent CLI for TM')
-    .action(async (opts: { pm?: string; tm?: string }) => {
-      const res = await runUp({ pmAgent: opts.pm, tmAgent: opts.tm });
-      for (const p of res.panes) {
-        console.log(chalk.green(`Pane "${p.pane}" ready (${p.agent})`));
+    .option('--layout <mode>', `Window layout for herdr-app (${LAYOUT_MODES.join('|')})`)
+    .option('--restart', 'Restart target pane(s) even if already running')
+    .option('--greet', 'Send an optional startup greeting prompt after launch')
+    .action(
+      async (
+        role: string | undefined,
+        opts: {
+          pm?: string;
+          tm?: string;
+          layout?: LayoutMode;
+          restart?: boolean;
+          greet?: boolean;
+        }
+      ) => {
+        let roles: PersistentRole[] | undefined;
+        if (role !== undefined) {
+          if (role !== 'pm' && role !== 'tm') {
+            throw new Error(`Invalid role "${role}". Expected "pm" or "tm".`);
+          }
+          roles = [role];
+        }
+        const res = await runUp({
+          roles,
+          pmAgent: opts.pm,
+          tmAgent: opts.tm,
+          layout: opts.layout,
+          restart: opts.restart,
+          greet: opts.greet
+        });
+        for (const p of res.panes) {
+          const label = p.role.toUpperCase();
+          const addr = p.address ? ` [${p.address}]` : '';
+          const greetTag =
+            p.greeting === 'sent'
+              ? ' (greeted)'
+              : p.greeting === 'blocked'
+                ? chalk.yellow(' (blocked: approve folder trust once in this tab)')
+                : '';
+          console.log(
+            chalk.green(`Pane "${label}"${addr} ${p.action} (${p.agent})`) + greetTag
+          );
+        }
+        if (res.pruned.length > 0) {
+          const prunedLabels = res.pruned.map((s) =>
+            s.replace(/^(pm|tm)\b/i, (m) => m.toUpperCase())
+          );
+          console.log(chalk.dim(`Cleaned finished panes: ${prunedLabels.join(', ')}`));
+        }
+        if (res.arrangedInApp) {
+          console.log(chalk.cyan(`Arranged in herdr-app (layout=${res.layout}).`));
+        } else if (res.layout !== 'headless') {
+          console.log(
+            chalk.dim('Headless/TUI mode: open panes via your herdr TUI sidebar or "rct attach pm" / "rct attach tm".')
+          );
+        }
+      }
+    );
+
+  program
+    .command('down')
+    .description('Stop and remove managed PM/TM panes via Herdr (hc)')
+    .argument('[role]', 'Optional single role to stop (pm|tm)')
+    .option('--all', 'Also stop active dev-*/ds-*/qa-* worker panes')
+    .action(async (role: string | undefined, opts: { all?: boolean }) => {
+      let roles: PersistentRole[] | undefined;
+      if (role !== undefined) {
+        if (role !== 'pm' && role !== 'tm') {
+          throw new Error(`Invalid role "${role}". Expected "pm" or "tm".`);
+        }
+        roles = [role];
+      }
+      const res = await runDown({ roles, all: opts.all });
+      const stoppedLabels = res.stopped.map((name) =>
+        name === 'pm' || name === 'tm' ? name.toUpperCase() : name
+      );
+      console.log(
+        stoppedLabels.length > 0
+          ? chalk.green(`Stopped & removed panes: ${stoppedLabels.join(', ')}`)
+          : chalk.dim('No live managed panes were running.')
+      );
+      if (res.pruned.length > 0) {
+        const prunedLabels = res.pruned.map((s) =>
+          s.replace(/^(pm|tm)\b/i, (m) => m.toUpperCase())
+        );
+        console.log(chalk.dim(`Cleaned finished panes: ${prunedLabels.join(', ')}`));
       }
     });
 
   program
-    .command('down')
-    .description('Stop managed PM/TM panes via Herdr (hc)')
-    .option('--all', 'Also stop active dev-*/ds-*/qa-* worker panes')
-    .action(async (opts: { all?: boolean }) => {
-      const res = await runDown({ all: opts.all });
+    .command('attach')
+    .description('Attach interactively to a Herdr pane (press Ctrl+\\ to detach)')
+    .argument('<pane>', 'Pane name or address (e.g. pm, tm, dev-t-001)')
+    .action(async (pane: string) => {
+      const code = await runAttach({ pane });
+      if (code !== 0) process.exitCode = code;
+    });
+
+  program
+    .command('clean')
+    .description('Remove finished zombie Herdr panes and optional stale worktrees')
+    .option('--worktrees', 'Also remove .worktrees/* for done/failed tasks')
+    .action(async (opts: { worktrees?: boolean }) => {
+      const res = await runClean({ worktrees: opts.worktrees });
       console.log(
-        res.stopped.length > 0
-          ? chalk.green(`Stopped panes: ${res.stopped.join(', ')}`)
-          : chalk.dim('No managed panes were running.')
+        `Removed finished panes: ${res.removedPanes.length}, worktrees: ${res.removedWorktrees.length}`
       );
+      for (const p of res.removedPanes) console.log(`  - pane: ${p}`);
+      for (const w of res.removedWorktrees) console.log(`  - worktree: ${w}`);
     });
 
   program
@@ -725,6 +964,7 @@ export function buildProgram(): Command {
     .option('--caps <csv>', 'Required node capabilities (e.g. gpu,cuda)')
     .option('--agent <cli>', 'One-off agent CLI override (claude|codex|copilot|agy)')
     .option('--name <pane>', 'Custom pane name')
+    .option('--no-greet', 'Skip sending initial kickoff prompt to worker pane')
     .action(
       async (opts: {
         role: WorkerRole;
@@ -734,6 +974,7 @@ export function buildProgram(): Command {
         caps?: string;
         agent?: string;
         name?: string;
+        greet?: boolean;
       }) => {
         const res = await runSpawn({
           role: opts.role,
@@ -742,11 +983,17 @@ export function buildProgram(): Command {
           node: opts.node,
           caps: splitCsv(opts.caps),
           agent: opts.agent,
-          name: opts.name
+          name: opts.name,
+          greet: opts.greet
         });
         console.log(
           chalk.green(
             `Spawned "${res.pane}" (${res.role} via ${res.agent} on ${res.node}) cwd=${res.cwd}`
+          )
+        );
+        console.log(
+          chalk.dim(
+            `  brief=${res.briefPath} kickoff=${res.kickoffSent ? 'sent' : 'pending'}`
           )
         );
       }

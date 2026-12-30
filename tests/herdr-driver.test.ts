@@ -59,6 +59,7 @@ describe('HerdrDriver & capability node routing', () => {
       name: 'ds-t-002',
       command: 'claude',
       args: [],
+      cwd: '/workspace/ml',
       node: gpuNode
     });
 
@@ -66,10 +67,15 @@ describe('HerdrDriver & capability node routing', () => {
     expect(runner.calls[0]?.args).toEqual([
       'run',
       '--bg',
+      '--no-parent',
+      '--no-notify',
+      '--outlive-parent',
       '--name',
       'ds-t-002',
       '--on',
       'jupyter-gpu-node',
+      '--cwd',
+      '/workspace/ml',
       'claude'
     ]);
   });
@@ -143,5 +149,59 @@ describe('HerdrDriver & capability node routing', () => {
     expect(panes[1]?.name).toBe('tm');
     expect(panes[1]?.state).toBe('working');
     expect(await driver.getStatus('pm')).toBe('idle');
+  });
+
+  it('prunes finished zombie panes without touching live ones', async () => {
+    const runner = new FakeRunner((_file, args) => {
+      if (args[0] === 'ls' && args.includes('--all')) {
+        return {
+          exitCode: 0,
+          stdout: JSON.stringify({
+            terminals: [
+              { address: 't1', name: 'pm', state: 'finished', exit_code: 0 },
+              { address: 't2', name: 'pm', state: 'live', status: 'idle' },
+              { address: 't3', name: 'tm', state: 'finished', exit_code: 129 }
+            ]
+          }),
+          stderr: ''
+        };
+      }
+      return { exitCode: 0, stdout: '', stderr: '' };
+    });
+
+    const driver = new HerdrDriver({ bin: 'hc', runner });
+    const removed = await driver.pruneFinishedPanes(['pm', 'tm']);
+    expect(removed).toEqual(['pm(t1)', 'tm(t3)']);
+    expect(
+      runner.calls.filter((c) => c.args[0] === 'rm').map((c) => c.args[1])
+    ).toEqual(['t1', 't3']);
+  });
+
+  it('does not mistake pane name "tm" for a terminal address and resolves real address from hc ls', async () => {
+    const runner = new FakeRunner((_file, args) => {
+      if (args[0] === 'run') {
+        return { exitCode: 0, stdout: 'started tm terminal\n', stderr: '' };
+      }
+      if (args[0] === 'ls') {
+        return {
+          exitCode: 0,
+          stdout: JSON.stringify({
+            terminals: [
+              { address: 't1s', name: 'tm', agent: 'agy', state: 'live', status: 'idle' }
+            ]
+          }),
+          stderr: ''
+        };
+      }
+      return { exitCode: 0, stdout: '', stderr: '' };
+    });
+
+    const driver = new HerdrDriver({ bin: 'hc', runner });
+    const res = await driver.spawnPane({
+      name: 'tm',
+      command: 'agy',
+      cwd: '/tmp/.team'
+    });
+    expect(res.address).toBe('t1s');
   });
 });

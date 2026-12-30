@@ -1,5 +1,6 @@
+import fs from 'node:fs/promises';
 import path from 'node:path';
-import type { WorkerRole } from '../core/config-schema.js';
+import type { LayoutMode, WorkerRole } from '../core/config-schema.js';
 import {
   readNodesConfig,
   readProjectsConfig,
@@ -16,79 +17,207 @@ import {
   SystemCommandRunner,
   type CommandRunner
 } from '../drivers/command-runner.js';
+import { HerdrAppDriver } from '../drivers/herdr-app.js';
 import {
   HerdrDriver,
   selectNode,
-  type PaneInfo
+  type PaneInfo,
+  type PaneState
 } from '../drivers/herdr.js';
-import { createWorkerWorktree } from '../drivers/worktree.js';
+import {
+  createWorkerWorktree,
+  removeWorkerWorktree
+} from '../drivers/worktree.js';
+
+export type PersistentRole = 'pm' | 'tm';
+
+export interface UpPaneResult {
+  role: PersistentRole;
+  pane: string;
+  address?: string;
+  agent: string;
+  action: 'started' | 'reused' | 'restarted';
+  greeting: 'sent' | 'blocked' | 'skipped';
+}
 
 export interface UpResult {
-  panes: Array<{ role: 'pm' | 'tm'; pane: string; agent: string }>;
+  panes: UpPaneResult[];
+  layout: LayoutMode;
+  arrangedInApp: boolean;
+  pruned: string[];
+}
+
+function buildBootstrapGreetingPrompt(role: PersistentRole): string {
+  const tag = role.toUpperCase();
+  return `Bootstrap as ${tag}: read ~/.team/AGENTS.md and ~/.team/roles/${role}.md, run "rct prime -r ${role}", and greet the user in 2 concise lines starting with [${tag}].`;
 }
 
 export async function runUp(opts: {
   home?: string;
+  roles?: PersistentRole[];
   pmAgent?: string;
   tmAgent?: string;
+  layout?: LayoutMode;
+  restart?: boolean;
+  greet?: boolean;
+  greetTimeoutMs?: number;
   runner?: CommandRunner;
 } = {}): Promise<UpResult> {
   const paths = getTeamPaths(opts.home);
   const config = await readTeamConfig(paths);
+  const layout: LayoutMode = opts.layout ?? config.layout ?? 'tab';
   const driver = new HerdrDriver({ bin: config.herdr, runner: opts.runner });
-  const existing = new Set((await driver.listPanes()).map((p) => p.name));
+  const appDriver = new HerdrAppDriver({ runner: opts.runner });
 
-  const started: UpResult['panes'] = [];
-  const targets: Array<{ role: 'pm' | 'tm'; override?: string }> = [
-    { role: 'pm', override: opts.pmAgent },
-    { role: 'tm', override: opts.tmAgent }
-  ];
+  const targetRoles: PersistentRole[] =
+    opts.roles && opts.roles.length > 0 ? opts.roles : ['pm', 'tm'];
 
-  for (const target of targets) {
-    const resolved = resolveRoleAgent(config, target.role, target.override);
-    if (!existing.has(target.role)) {
-      await driver.spawnPane({
-        name: target.role,
-        command: resolved.command,
-        args: resolved.args,
-        cwd: paths.home
-      });
+  // Clean finished zombie panes for targeted roles before checking live panes
+  const pruned = await driver.pruneFinishedPanes(targetRoles);
+
+  const livePanes = await driver.listPanes();
+  const liveByName = new Map<string, PaneInfo>();
+  for (const p of livePanes) {
+    if (p.lifecycle === 'live') {
+      liveByName.set(p.name, p);
     }
-    started.push({
-      role: target.role,
-      pane: target.role,
-      agent: resolved.agent
+  }
+
+  const results: UpPaneResult[] = [];
+  for (const role of targetRoles) {
+    const override = role === 'pm' ? opts.pmAgent : opts.tmAgent;
+    const resolved = resolveRoleAgent(config, role, override);
+    const existing = liveByName.get(role);
+
+    if (existing && !opts.restart) {
+      results.push({
+        role,
+        pane: role,
+        address: existing.address,
+        agent: existing.agent ?? resolved.agent,
+        action: 'reused',
+        greeting: 'skipped'
+      });
+      continue;
+    }
+
+    if (existing && opts.restart) {
+      const target = existing.address ?? existing.name;
+      await driver.killPane(target);
+      await driver.removePane(target);
+    }
+
+    const spawned = await driver.spawnPane({
+      name: role,
+      command: resolved.command,
+      args: resolved.args,
+      cwd: paths.home
+    });
+
+    let address = spawned.address;
+    if (!address) {
+      const refreshed = (await driver.listPanes()).find(
+        (p) => p.name === role && p.lifecycle === 'live'
+      );
+      address = refreshed?.address;
+    }
+
+    let greeting: UpPaneResult['greeting'] = 'skipped';
+    if (opts.greet === true) {
+      const state: PaneState = await driver.waitForInitialState(role, {
+        timeoutMs: opts.greetTimeoutMs ?? 8000
+      });
+      if (state === 'idle') {
+        await driver.sendPrompt(role, buildBootstrapGreetingPrompt(role), {
+          requireIdle: false
+        });
+        greeting = 'sent';
+      } else if (state === 'blocked') {
+        greeting = 'blocked';
+      }
+    }
+
+    results.push({
+      role,
+      pane: role,
+      address,
+      agent: resolved.agent,
+      action: existing ? 'restarted' : 'started',
+      greeting
     });
   }
 
-  return { panes: started };
+  // Resolve current addresses for pm and tm (including an untouched sibling when targeting one role)
+  const latestLive = await driver.listPanes();
+  const pmAddr =
+    results.find((r) => r.role === 'pm')?.address ??
+    latestLive.find((p) => p.name === 'pm' && p.lifecycle === 'live')?.address;
+  const tmAddr =
+    results.find((r) => r.role === 'tm')?.address ??
+    latestLive.find((p) => p.name === 'tm' && p.lifecycle === 'live')?.address;
+
+  const arrangedInApp = await appDriver.arrangeRolePanes({
+    pmAddr: targetRoles.includes('pm') || layout === 'split' ? pmAddr : undefined,
+    tmAddr: targetRoles.includes('tm') || layout === 'split' ? tmAddr : undefined,
+    layout
+  });
+
+  return {
+    panes: results,
+    layout,
+    arrangedInApp,
+    pruned
+  };
 }
 
 export async function runDown(opts: {
   home?: string;
+  roles?: PersistentRole[];
   all?: boolean;
   runner?: CommandRunner;
-} = {}): Promise<{ stopped: string[] }> {
+} = {}): Promise<{ stopped: string[]; pruned: string[] }> {
   const paths = getTeamPaths(opts.home);
   const config = await readTeamConfig(paths);
   const driver = new HerdrDriver({ bin: config.herdr, runner: opts.runner });
   const panes = await driver.listPanes();
+  const targetRoles =
+    opts.roles && opts.roles.length > 0 ? new Set<string>(opts.roles) : null;
 
   const stopped: string[] = [];
   for (const pane of panes) {
-    const isManaged =
-      pane.name === 'pm' ||
-      pane.name === 'tm' ||
-      (opts.all &&
-        (pane.name.startsWith('dev-') ||
-          pane.name.startsWith('ds-') ||
-          pane.name.startsWith('qa-')));
-    if (isManaged) {
-      await driver.killPane(pane.name);
+    const isPersistentTarget = targetRoles
+      ? targetRoles.has(pane.name)
+      : pane.name === 'pm' || pane.name === 'tm';
+    const isWorkerTarget =
+      Boolean(opts.all) &&
+      (pane.name.startsWith('dev-') ||
+        pane.name.startsWith('ds-') ||
+        pane.name.startsWith('qa-'));
+
+    if (isPersistentTarget || isWorkerTarget) {
+      const target = pane.address ?? pane.name;
+      await driver.killPane(target);
+      await driver.removePane(target);
       stopped.push(pane.name);
     }
   }
-  return { stopped };
+
+  const pruned = await driver.pruneFinishedPanes(
+    targetRoles ? Array.from(targetRoles) : ['pm', 'tm']
+  );
+
+  return { stopped, pruned };
+}
+
+export async function runAttach(opts: {
+  home?: string;
+  pane: string;
+  runner?: CommandRunner;
+}): Promise<number> {
+  const paths = getTeamPaths(opts.home);
+  const config = await readTeamConfig(paths);
+  const driver = new HerdrDriver({ bin: config.herdr, runner: opts.runner });
+  return driver.attachPane(opts.pane);
 }
 
 export interface SpawnWorkerResult {
@@ -98,6 +227,8 @@ export interface SpawnWorkerResult {
   node: string;
   cwd: string;
   worktree?: string;
+  briefPath: string;
+  kickoffSent: boolean;
 }
 
 export async function runSpawn(opts: {
@@ -109,6 +240,8 @@ export async function runSpawn(opts: {
   caps?: string[];
   agent?: string;
   name?: string;
+  greet?: boolean;
+  greetTimeoutMs?: number;
   runner?: CommandRunner;
 }): Promise<SpawnWorkerResult> {
   const paths = getTeamPaths(opts.home);
@@ -125,6 +258,7 @@ export async function runSpawn(opts: {
     if (opts.taskId && !task) {
       throw new Error(`Task "${opts.taskId}" not found.`);
     }
+    const parentItem = task ? ledger.getItem(task.item_id) : null;
 
     const claimedAll = ledger
       .listTasks({ status: 'claimed' })
@@ -184,10 +318,7 @@ export async function runSpawn(opts: {
     let worktreePath: string | undefined;
 
     // Only allocate a git worktree when a 2nd concurrent dev writes on the same local repo
-    if (
-      opts.role === 'dev' &&
-      chosenNode.entry.transport === 'local'
-    ) {
+    if (opts.role === 'dev' && chosenNode.entry.transport === 'local') {
       const activeDevOnProject = ledger
         .listTasks({ status: 'claimed', role: 'dev' })
         .filter((t) => {
@@ -200,6 +331,36 @@ export async function runSpawn(opts: {
         worktreePath = wt.path;
       }
     }
+
+    // Write structured worker kickoff brief to ~/.team/inbox/
+    await fs.mkdir(paths.inboxDir, { recursive: true });
+    const briefFile = `task-${(opts.taskId ?? paneName).toLowerCase()}.md`;
+    const briefPath = path.join(paths.inboxDir, briefFile);
+    const roleTemplatePath = path.join(paths.rolesDir, `${opts.role}.md`);
+    const briefLines = [
+      `# Worker Kickoff Brief (${opts.role.toUpperCase()})`,
+      '',
+      `- **Role Instructions**: \`${roleTemplatePath}\``,
+      `- **Project**: \`${opts.project}\` (\`${cwd}\`)`,
+      `- **Node**: \`${chosenNode.name}\``,
+      ...(task ? [`- **Task**: \`${task.id}\` (${task.stage}) — ${task.title}`] : []),
+      ...(parentItem
+        ? [
+            `- **Work Item**: \`${parentItem.id}\`${parentItem.ref ? ` [${parentItem.ref}]` : ''} — ${parentItem.title}`,
+            ...(parentItem.change_id ? [`- **rc-flow Change**: \`${parentItem.change_id}\``] : []),
+            ...(parentItem.ac ? [`- **Acceptance Criteria**: ${parentItem.ac}`] : [])
+          ]
+        : []),
+      '',
+      '## Completion Handoff',
+      ...(task
+        ? [
+            `1. Close task: \`rct task close ${task.id} --result "<summary + verification evidence>"\``,
+            `2. Notify TM: \`rct send tm "${task.id} done: <short outcome>"\``
+          ]
+        : [`1. Notify TM when complete: \`rct send tm "${paneName} done"\``])
+    ];
+    await fs.writeFile(briefPath, `${briefLines.join('\n')}\n`, 'utf8');
 
     const driver = new HerdrDriver({ bin: config.herdr, runner });
     await driver.spawnPane({
@@ -221,14 +382,117 @@ export async function runSpawn(opts: {
       }
     }
 
+    let kickoffSent = false;
+    if (opts.greet !== false) {
+      const state = await driver.waitForInitialState(paneName, {
+        timeoutMs: opts.greetTimeoutMs ?? 6000
+      });
+      if (state === 'idle') {
+        await driver.sendPrompt(
+          paneName,
+          `Read ${briefPath} and ${roleTemplatePath}, then begin.`,
+          { requireIdle: false }
+        );
+        kickoffSent = true;
+      }
+    }
+
     return {
       pane: paneName,
       role: opts.role,
       agent: resolvedAgent.agent,
       node: chosenNode.name,
       cwd,
-      worktree: worktreePath
+      worktree: worktreePath,
+      briefPath,
+      kickoffSent
     };
+  } finally {
+    ledger.close();
+  }
+}
+
+export async function runClean(opts: {
+  home?: string;
+  worktrees?: boolean;
+  runner?: CommandRunner;
+} = {}): Promise<{ removedPanes: string[]; removedWorktrees: string[] }> {
+  const paths = getTeamPaths(opts.home);
+  const config = await readTeamConfig(paths);
+  const runner = opts.runner ?? new SystemCommandRunner();
+  const driver = new HerdrDriver({ bin: config.herdr, runner });
+
+  const removedPanes = await driver.pruneFinishedPanes();
+  const removedWorktrees: string[] = [];
+
+  if (opts.worktrees) {
+    const projects = await readProjectsConfig(paths);
+    const ledger = new TeamLedger(paths.ledgerDb, paths.ledgerJsonl);
+    try {
+      const finishedTasks = [
+        ...ledger.listTasks({ status: 'done' }),
+        ...ledger.listTasks({ status: 'failed' })
+      ];
+      for (const task of finishedTasks) {
+        if (!task.worktree) continue;
+        const item = ledger.getItem(task.item_id);
+        const repoPath = item ? projects.projects[item.project]?.path : undefined;
+        if (!repoPath) continue;
+        try {
+          await fs.access(task.worktree);
+          await removeWorkerWorktree(repoPath, task.worktree, runner);
+          removedWorktrees.push(task.worktree);
+        } catch {
+          // Already removed
+        }
+      }
+    } finally {
+      ledger.close();
+    }
+  }
+
+  return { removedPanes, removedWorktrees };
+}
+
+export async function cleanupClosedTaskResources(opts: {
+  home?: string;
+  taskId: string;
+  runner?: CommandRunner;
+}): Promise<{ removedPane?: string; removedWorktree?: string }> {
+  const paths = getTeamPaths(opts.home);
+  const config = await readTeamConfig(paths);
+  const projects = await readProjectsConfig(paths);
+  const runner = opts.runner ?? new SystemCommandRunner();
+  const driver = new HerdrDriver({ bin: config.herdr, runner });
+  const ledger = new TeamLedger(paths.ledgerDb, paths.ledgerJsonl);
+
+  try {
+    const task = ledger.getTask(opts.taskId);
+    if (!task) return {};
+    let removedPane: string | undefined;
+    let removedWorktree: string | undefined;
+
+    if (task.pane) {
+      await driver.killPane(task.pane);
+      await driver.removePane(task.pane);
+      removedPane = task.pane;
+    }
+
+    if (task.worktree) {
+      const item = ledger.getItem(task.item_id);
+      const repoPath = item ? projects.projects[item.project]?.path : undefined;
+      if (repoPath) {
+        try {
+          await fs.access(task.worktree);
+          await removeWorkerWorktree(repoPath, task.worktree, runner);
+          removedWorktree = task.worktree;
+        } catch {
+          // Already gone
+        }
+      }
+    }
+
+    return { removedPane, removedWorktree };
   } finally {
     ledger.close();
   }

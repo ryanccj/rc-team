@@ -67,7 +67,22 @@ rc-team node add gpu-01 --ssh jupyter-gpu-node --caps gpu,cuda --max-jobs 1
 rc-team doctor
 
 # 透過 Herdr 啟動常駐的 PM 與 TM panes（同步顯示於 herdr-app 或 herdr TUI）
+# 在 herdr-app 下會立刻開出全大寫「PM」與「TM」分頁，首次發話時自動透過 ~/.team/AGENTS.md 載入角色
 rc-team up
+```
+
+> **首次啟動提示**：第一次在 `~/.team/` 啟動 `claude` 等具備資料夾信任機制的 CLI 時，會先停在 `blocked` 狀態請你按一次「Trust this folder」；確認過一次後，之後直接對 `PM` 或 `TM` 發話即可自動載入對應角色憲法與帳本狀態。
+
+常用分頁與生命週期操作：
+
+```bash
+rc-team up --layout split     # 將活著的 PM + TM 原地切換成左右並排（不重啟對話）
+rc-team up --layout tab       # 切回各自獨立分頁（不重啟對話）
+rc-team up tm                 # 單獨重開被關掉或 /exit 退出的 TM（不影響 PM）
+rc-team up tm --restart       # 強制重啟 TM 以洗淨上下文或套用剛切換的新 CLI
+rc-team attach pm             # 在遠端 SSH / herdr TUI 直接接管畫面（Ctrl+\ 脫離）
+rc-team down                  # 停止並移除 PM/TM 紀錄，不留 exit 屍體
+rc-team clean --worktrees     # 清理已結束的終端紀錄與過期 .worktrees/
 ```
 
 升級全域套件後，安全更新內建角色範本（絕不覆蓋本機設定、改過的角色檔、記憶或自訂 Adapter）：
@@ -151,14 +166,17 @@ rc-team spawn -r dev -p my-app -t T-001 --agent copilot
 | `rc-team node add\|list\|remove` | 管理 `~/.team/nodes.yaml` 本機與遠端 SSH / GPU 節點 |
 | `rc-team doctor [--skip-ssh] [--json]` | 檢查 Node、`hc`、AI CLI、專案、Adapter 與 SSH 連線 |
 | `rc-team item create\|list\|show\|status\|stage` | 管理 Work Item（PM `status` 與 TM `stage` 雙層狀態） |
-| `rc-team task create\|ready\|claim\|close` | 管理 TM 執行任務依賴圖（支援原子認領與自動解鎖） |
+| `rc-team task create\|ready\|claim\|close [--cleanup]` | 管理 TM 執行任務依賴圖（支援原子認領、自動解鎖與收工清理） |
+| `rc-team tracker list\|import\|comment\|sync` | 透過 Linear/GitHub/GitLab/Jira 列出、匯入單據，或在 `gates.yaml` 把關下回寫 |
 | `rc-team remember <fact> [--scope] [--kind]` | 寫入跨 session 的技術決策、習慣偏好或經驗教訓 |
 | `rc-team prime [-r <role>] [-p <project>]` | 輸出精簡的跨 session 上下文摘要供角色 pane 載入 |
 | `rc-team gate check\|action [--json]` | 依據 `~/.team/gates.yaml` 評估工程或外部操作（`allow` / `ask`） |
-| `rc-team up [--pm <cli>] [--tm <cli>]` | 透過 `hc` 啟動常駐的 `pm` 與 `tm` panes |
-| `rc-team down [--all]` | 停止受管 panes（加 `--all` 一併停止執行中的 Worker） |
+| `rc-team up [pm\|tm] [--layout tab\|split\|headless] [--restart]` | 啟動、單獨補開或原地重排常駐 `pm` 與 `tm` panes |
+| `rc-team down [pm\|tm] [--all]` | 停止並移除受管 panes（加 `--all` 一併停止執行中的 Worker） |
+| `rc-team attach <pane>` | 以互動方式接管指定 Herdr pane（按 `Ctrl+\` 脫離） |
+| `rc-team clean [--worktrees]` | 清理已結束的 Herdr 終端紀錄與過期 `.worktrees/` |
 | `rc-team status [--json]` | 一覽所有專案進度、任務狀態、`rc-flow` 快照與即時 `hc` panes |
-| `rc-team spawn -r <role> -p <slug> [-t <id>] [--node] [--caps] [--agent]` | 依能力標籤在本機或遠端節點啟動短命 Worker pane |
+| `rc-team spawn -r <role> -p <slug> [-t <id>] [--node] [--caps] [--agent]` | 啟動短命 Worker pane 並於 `~/.team/inbox/` 自動產生任務交接單 |
 | `rc-team send <pane> <message> [--force]` | 具 `idle` 狀態守衛的跨 pane 傳訊指令 |
 
 </details>
@@ -194,14 +212,15 @@ rc-team spawn -r dev -p my-app -t T-001 --agent copilot
 
 ```text
 ~/.team/
-├── config.yaml         # 全域預設 CLI（`claude`）、各角色覆寫與自訂 CLI 規格
+├── AGENTS.md           # PM/TM 按需自舉與角色辨識規則（同步軟連結至 CLAUDE.md 與 copilot-instructions.md）
+├── config.yaml         # 全域預設 CLI（`claude`）、排版模式（`tab|split|headless`）與各角色覆寫
 ├── projects.yaml       # 納管專案白名單、Tracker/Forge 設定與自治等級
 ├── nodes.yaml          # 本機與遠端 SSH 運算節點與能力標籤（`cpu`、`gpu`）
 ├── gates.yaml          # 工程關卡與外部寫入政策（`allow` / `ask`）
 ├── roles/              # 已安裝的角色憲法（`pm.md`、`tm.md`、`qa.md`、`dev.md`、`ds.md`）
 ├── adapters/           # 使用者本機 Adapter 或自訂 skills（`rc-team update` 絕不覆蓋）
 ├── memory/             # 跨專案 ADR 與團隊長期筆記
-├── inbox/              # 本機外部單據摘要與追蹤筆記
+├── inbox/              # 外部單據摘要與 Worker 任務交接單（`task-<T-ID>.md`）
 ├── ledger.db           # Node 內建 node:sqlite（WAL 模式）：`items`、`tasks`、`memories`
 └── ledger.jsonl        # 自動匯出的 JSONL 快照，方便檢視與備份
 ```

@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { runInit } from '../src/commands/init.js';
 import { addNode, listNodes } from '../src/commands/node.js';
 import { addProject, listProjects } from '../src/commands/project.js';
-import { runSpawn, runStatus, runUp } from '../src/commands/runtime.js';
+import { runDown, runSpawn, runStatus, runUp } from '../src/commands/runtime.js';
 import { runUpdate } from '../src/commands/update.js';
 import { runUse } from '../src/commands/use.js';
 import { TeamLedger } from '../src/core/ledger.js';
@@ -41,7 +41,11 @@ describe('rc-team HQ lifecycle (init -> use -> project/node -> up/spawn -> updat
     );
 
     const initRes = await runInit({ home });
-    expect(initRes.created.length).toBeGreaterThanOrEqual(9);
+    expect(initRes.created.length).toBeGreaterThanOrEqual(11);
+    const paths = getTeamPaths(home);
+    expect(await fs.readFile(paths.agentsMd, 'utf8')).toContain('hc get --json');
+    expect((await fs.lstat(paths.claudeMd)).isSymbolicLink()).toBe(true);
+    expect((await fs.lstat(paths.copilotInstructions)).isSymbolicLink()).toBe(true);
 
     // Multi-harness hot switching
     await runUse({ home, target: 'copilot' });
@@ -70,7 +74,6 @@ describe('rc-team HQ lifecycle (init -> use -> project/node -> up/spawn -> updat
     expect((await listNodes({ home }))['gpu-01']?.transport).toBe('ssh');
 
     // Create item & GPU research task
-    const paths = getTeamPaths(home);
     const ledger = new TeamLedger(paths.ledgerDb, paths.ledgerJsonl);
     const item = ledger.createItem({
       project: 'demo-app',
@@ -86,21 +89,63 @@ describe('rc-team HQ lifecycle (init -> use -> project/node -> up/spawn -> updat
     });
     ledger.close();
 
-    // Mocked Herdr CLI
+    // Mocked Herdr CLI (herdr-app unavailable -> headless/TUI graceful fallback)
     const calls: string[][] = [];
     const runner: CommandRunner = {
-      async run(_file, args) {
-        calls.push(args);
-        if (args[0] === 'ls') {
-          return { exitCode: 0, stdout: 'pm idle\ntm idle\n', stderr: '' };
+      async run(file, args) {
+        calls.push([file, ...args]);
+        if (file === 'herdr-app') {
+          return { exitCode: 127, stdout: '', stderr: 'not found' };
         }
-        return { exitCode: 0, stdout: 'ok\n', stderr: '' };
+        if (args[0] === 'ls') {
+          return {
+            exitCode: 0,
+            stdout: JSON.stringify({ terminals: [] }),
+            stderr: ''
+          };
+        }
+        if (args[0] === 'get') {
+          return {
+            exitCode: 0,
+            stdout: JSON.stringify({
+              address: 't1',
+              state: 'live',
+              status: args[1] === 'tm' ? 'blocked' : 'idle'
+            }),
+            stderr: ''
+          };
+        }
+        return { exitCode: 0, stdout: 't9\n', stderr: '' };
       }
     };
 
-    const up = await runUp({ home, pmAgent: 'claude', runner });
+    // Default `runUp` skips eager greeting (lazy bootstrap via AGENTS.md)
+    const upLazy = await runUp({ home, pmAgent: 'claude', runner });
+    expect(upLazy.panes.find((p) => p.role === 'pm')?.greeting).toBe('skipped');
+    expect(upLazy.panes.find((p) => p.role === 'tm')?.greeting).toBe('skipped');
+
+    // Explicit opt-in `greet: true` sends bootstrap prompt on idle and skips cleanly on blocked
+    const up = await runUp({
+      home,
+      pmAgent: 'claude',
+      restart: true,
+      greet: true,
+      greetTimeoutMs: 50,
+      runner
+    });
     expect(up.panes.find((p) => p.role === 'pm')?.agent).toBe('claude');
+    expect(up.panes.find((p) => p.role === 'pm')?.greeting).toBe('sent');
     expect(up.panes.find((p) => p.role === 'tm')?.agent).toBe('copilot');
+    expect(up.panes.find((p) => p.role === 'tm')?.greeting).toBe('blocked');
+    expect(
+      calls.some(
+        (c) =>
+          c[0] === 'hc' &&
+          c[1] === 'send' &&
+          c[2] === 'pm' &&
+          c[3]?.includes('[PM]')
+      )
+    ).toBe(true);
 
     const spawned = await runSpawn({
       home,
@@ -108,19 +153,47 @@ describe('rc-team HQ lifecycle (init -> use -> project/node -> up/spawn -> updat
       project: 'demo-app',
       taskId: task.id,
       agent: 'agy',
+      greetTimeoutMs: 50,
       runner
     });
     expect(spawned.node).toBe('gpu-01');
     expect(spawned.agent).toBe('agy');
+    expect(spawned.kickoffSent).toBe(true);
+    expect(await fs.readFile(spawned.briefPath, 'utf8')).toContain(
+      'Profile GPU kernel'
+    );
     expect(
       calls.some(
         (c) =>
-          c[0] === 'run' &&
+          c[0] === 'hc' &&
+          c[1] === 'run' &&
+          c.includes('--no-parent') &&
+          c.includes('--no-notify') &&
           c.includes('--on') &&
           c.includes('jupyter-gpu-node') &&
           c.includes('agy')
       )
     ).toBe(true);
+
+    // Down stops and removes via hc kill + hc rm
+    const downRunner: CommandRunner = {
+      async run(file, args) {
+        calls.push([file, ...args]);
+        if (args[0] === 'ls' && !args.includes('--all')) {
+          return {
+            exitCode: 0,
+            stdout: JSON.stringify({
+              terminals: [{ address: 't1', name: 'tm', state: 'live', status: 'idle' }]
+            }),
+            stderr: ''
+          };
+        }
+        return { exitCode: 0, stdout: JSON.stringify({ terminals: [] }), stderr: '' };
+      }
+    };
+    const down = await runDown({ home, roles: ['tm'], runner: downRunner });
+    expect(down.stopped).toEqual(['tm']);
+    expect(calls.some((c) => c[0] === 'hc' && c[1] === 'rm' && c[2] === 't1')).toBe(true);
 
     const status = await runStatus({ home, runner });
     expect(status.repos['demo-app']?.initialized).toBe(true);
@@ -167,25 +240,32 @@ describe('rc-team HQ lifecycle (init -> use -> project/node -> up/spawn -> updat
     ledger.close();
 
     const runner: CommandRunner = {
-      async run() {
+      async run(_file, args) {
+        if (args[0] === 'get') {
+          return {
+            exitCode: 0,
+            stdout: JSON.stringify({ address: 't1', state: 'live', status: 'idle' }),
+            stderr: ''
+          };
+        }
         return { exitCode: 0, stdout: 'ok\n', stderr: '' };
       }
     };
 
     // Spawn 1st execution worker (GPU 1) -> succeeds (1/2)
-    await runSpawn({ home, role: 'ds', project: 'svc', taskId: tGpu1.id, runner });
+    await runSpawn({ home, role: 'ds', project: 'svc', taskId: tGpu1.id, greet: false, runner });
 
     // 2nd GPU task on same gpu-01 (max_jobs: 1) -> blocked by per-node max_jobs
     await expect(
-      runSpawn({ home, role: 'ds', project: 'svc', taskId: tGpu2.id, runner })
+      runSpawn({ home, role: 'ds', project: 'svc', taskId: tGpu2.id, greet: false, runner })
     ).rejects.toThrow(/max_jobs/);
 
     // Spawn 2nd execution worker (Dev 1 on local) -> succeeds (2/2)
-    await runSpawn({ home, role: 'dev', project: 'svc', taskId: tDev1.id, runner });
+    await runSpawn({ home, role: 'dev', project: 'svc', taskId: tDev1.id, greet: false, runner });
 
     // 3rd execution worker (Dev 2) -> blocked by global max_workers (2/2)
     await expect(
-      runSpawn({ home, role: 'dev', project: 'svc', taskId: tDev2.id, runner })
+      runSpawn({ home, role: 'dev', project: 'svc', taskId: tDev2.id, greet: false, runner })
     ).rejects.toThrow(/max_workers/);
 
     // QA worker STILL succeeds even when max_workers is full (no deadlock!)
@@ -194,6 +274,7 @@ describe('rc-team HQ lifecycle (init -> use -> project/node -> up/spawn -> updat
       role: 'qa',
       project: 'svc',
       taskId: tQa.id,
+      greet: false,
       runner
     });
     expect(qaSpawned.role).toBe('qa');

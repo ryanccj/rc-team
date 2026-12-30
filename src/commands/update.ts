@@ -10,6 +10,7 @@ import {
   writeManifest
 } from '../core/manifest.js';
 import { getTeamPaths } from '../core/paths.js';
+import { ensureHarnessInstructionLinks } from './init.js';
 
 export interface UpdateResult {
   updated: string[];
@@ -24,11 +25,50 @@ export async function runUpdate(
   const pkgRoot = getPackageRoot();
   const prevManifest = await readManifest(paths.manifest);
   const nextHashes: Record<string, string> = { ...(prevManifest?.roles ?? {}) };
+  let nextAgentsHash = prevManifest?.agentsMd;
 
   const updated: string[] = [];
   const protectedFiles: string[] = [];
   const unchanged: string[] = [];
 
+  // 1. Update ~/.team/AGENTS.md safely
+  const agentsSrc = path.join(pkgRoot, 'templates', 'AGENTS.md');
+  const agentsTemplate = await fs.readFile(agentsSrc, 'utf8');
+  const agentsTemplateHash = sha256Text(agentsTemplate);
+
+  if (!(await fileExists(paths.agentsMd))) {
+    if (!opts.dryRun) {
+      await fs.mkdir(paths.home, { recursive: true });
+      await fs.writeFile(paths.agentsMd, agentsTemplate, 'utf8');
+    }
+    updated.push('AGENTS.md');
+    nextAgentsHash = agentsTemplateHash;
+  } else {
+    const currentAgents = await fs.readFile(paths.agentsMd, 'utf8');
+    const currentHash = sha256Text(currentAgents);
+    if (currentHash === agentsTemplateHash) {
+      unchanged.push('AGENTS.md');
+      nextAgentsHash = agentsTemplateHash;
+    } else if (
+      prevManifest?.agentsMd !== undefined &&
+      currentHash !== prevManifest.agentsMd &&
+      !opts.force
+    ) {
+      protectedFiles.push('AGENTS.md');
+    } else {
+      if (!opts.dryRun) {
+        await fs.writeFile(paths.agentsMd, agentsTemplate, 'utf8');
+      }
+      updated.push('AGENTS.md');
+      nextAgentsHash = agentsTemplateHash;
+    }
+  }
+
+  if (!opts.dryRun) {
+    await ensureHarnessInstructionLinks(paths);
+  }
+
+  // 2. Update built-in role templates safely
   for (const role of ROLES) {
     const fileName = `${role}.md`;
     const src = path.join(pkgRoot, 'templates', 'roles', fileName);
@@ -71,6 +111,7 @@ export async function runUpdate(
   if (!opts.dryRun) {
     await writeManifest(paths.manifest, {
       version: await getPackageVersion(),
+      ...(nextAgentsHash ? { agentsMd: nextAgentsHash } : {}),
       roles: nextHashes
     });
   }

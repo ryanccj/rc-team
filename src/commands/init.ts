@@ -9,7 +9,7 @@ import {
   sha256Text,
   writeManifest
 } from '../core/manifest.js';
-import { getTeamPaths } from '../core/paths.js';
+import { getTeamPaths, type TeamPaths } from '../core/paths.js';
 
 export interface InitResult {
   home: string;
@@ -30,6 +30,37 @@ async function copyIfMissing(
   await fs.mkdir(path.dirname(dest), { recursive: true });
   await fs.copyFile(src, dest);
   created.push(dest);
+}
+
+async function lstatExists(target: string): Promise<boolean> {
+  try {
+    await fs.lstat(target);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function ensureHarnessInstructionLinks(
+  paths: TeamPaths
+): Promise<{ created: string[]; skipped: string[] }> {
+  const created: string[] = [];
+  const skipped: string[] = [];
+  const links: Array<{ linkPath: string; target: string }> = [
+    { linkPath: paths.claudeMd, target: 'AGENTS.md' },
+    { linkPath: paths.copilotInstructions, target: path.join('..', 'AGENTS.md') }
+  ];
+
+  for (const spec of links) {
+    if (await lstatExists(spec.linkPath)) {
+      skipped.push(spec.linkPath);
+      continue;
+    }
+    await fs.mkdir(path.dirname(spec.linkPath), { recursive: true });
+    await fs.symlink(spec.target, spec.linkPath);
+    created.push(spec.linkPath);
+  }
+  return { created, skipped };
 }
 
 export async function runInit(opts: { home?: string } = {}): Promise<InitResult> {
@@ -74,6 +105,20 @@ export async function runInit(opts: { home?: string } = {}): Promise<InitResult>
     skipped.push(paths.projects);
   }
 
+  const agentsSrc = path.join(pkgRoot, 'templates', 'AGENTS.md');
+  const agentsContent = await fs.readFile(agentsSrc, 'utf8');
+  const agentsHash = sha256Text(agentsContent);
+  if (await fileExists(paths.agentsMd)) {
+    skipped.push(paths.agentsMd);
+  } else {
+    await fs.writeFile(paths.agentsMd, agentsContent, 'utf8');
+    created.push(paths.agentsMd);
+  }
+
+  const linkRes = await ensureHarnessInstructionLinks(paths);
+  created.push(...linkRes.created);
+  skipped.push(...linkRes.skipped);
+
   const roleHashes: Record<string, string> = {};
   for (const role of ROLES) {
     const fileName = `${role}.md`;
@@ -92,6 +137,7 @@ export async function runInit(opts: { home?: string } = {}): Promise<InitResult>
 
   await writeManifest(paths.manifest, {
     version: await getPackageVersion(),
+    agentsMd: agentsHash,
     roles: roleHashes
   });
 

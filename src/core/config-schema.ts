@@ -79,10 +79,14 @@ export const CustomAgentSpecSchema = z.object({
   args: z.array(z.string()).default([])
 });
 
+export const LAYOUT_MODES = ['tab', 'split', 'headless'] as const;
+export type LayoutMode = (typeof LAYOUT_MODES)[number];
+
 export const TeamConfigSchema = z.object({
   agent: z.string().min(1).default('claude'),
   model: z.string().min(1).optional(),
   herdr: z.string().min(1).default('hc'),
+  layout: z.enum(LAYOUT_MODES).default('tab'),
   max_workers: z.number().int().min(1).max(16).default(3),
   roles: z
     .record(z.enum(ROLES), RoleAgentOverrideSchema)

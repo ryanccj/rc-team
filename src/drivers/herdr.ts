@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process';
 import type { NodeEntry, NodesConfig } from '../core/config-schema.js';
 import {
   SystemCommandRunner,
@@ -5,12 +6,14 @@ import {
 } from './command-runner.js';
 
 export type PaneState = 'idle' | 'working' | 'blocked' | 'done' | 'unknown';
+export type PaneLifecycle = 'live' | 'finished';
 
 export interface PaneInfo {
   name: string;
   address?: string;
   agent?: string;
   cwd?: string;
+  lifecycle: PaneLifecycle;
   state: PaneState;
   raw: string;
 }
@@ -42,7 +45,7 @@ export function parsePaneState(text: string): PaneState {
   if (/\bblocked\b/.test(lower)) return 'blocked';
   if (/\bworking\b/.test(lower)) return 'working';
   if (/\bidle\b/.test(lower)) return 'idle';
-  if (/\bdone\b|\bexited\b/.test(lower)) return 'done';
+  if (/\bdone\b|\bexited\b|\bfinished\b|\bexit\b/.test(lower)) return 'done';
   return 'unknown';
 }
 
@@ -86,6 +89,38 @@ export function selectNode(
   );
 }
 
+interface RawHcTerminal {
+  address?: string;
+  name?: string;
+  agent?: string;
+  cwd?: string;
+  state?: string;
+  status?: string;
+}
+
+function parseJsonTerminal(t: RawHcTerminal): PaneInfo {
+  const label = t.name ?? t.address ?? 'unknown';
+  const lifecycle: PaneLifecycle =
+    t.state?.toLowerCase() === 'finished' ? 'finished' : 'live';
+  const state: PaneState =
+    lifecycle === 'finished'
+      ? 'done'
+      : t.status
+        ? parsePaneState(t.status)
+        : t.state === 'live' || t.state === 'running'
+          ? 'idle'
+          : parsePaneState(t.state ?? '');
+  return {
+    name: label,
+    address: t.address,
+    agent: t.agent,
+    cwd: t.cwd,
+    lifecycle,
+    state,
+    raw: JSON.stringify(t)
+  };
+}
+
 export class HerdrDriver {
   private readonly runner: CommandRunner;
   private readonly bin: string;
@@ -100,11 +135,24 @@ export class HerdrDriver {
     return res.exitCode === 0;
   }
 
-  async spawnPane(input: SpawnPaneInput): Promise<{ pane: string; stdout: string }> {
-    const args = ['run', '--bg', '--name', input.name];
+  async spawnPane(
+    input: SpawnPaneInput
+  ): Promise<{ pane: string; address?: string; stdout: string }> {
+    const args = [
+      'run',
+      '--bg',
+      '--no-parent',
+      '--no-notify',
+      '--outlive-parent',
+      '--name',
+      input.name
+    ];
     if (input.node && input.node.entry.transport === 'ssh') {
       const host = input.node.entry.host ?? input.node.name;
       args.push('--on', host);
+    }
+    if (input.cwd) {
+      args.push('--cwd', input.cwd);
     }
     args.push(input.command, ...(input.args ?? []));
 
@@ -116,11 +164,28 @@ export class HerdrDriver {
         `Failed to spawn pane "${input.name}" via ${this.bin}: ${res.stderr.trim() || res.stdout.trim()}`
       );
     }
-    return { pane: input.name, stdout: res.stdout.trim() };
+
+    const stdout = res.stdout.trim();
+    // hc terminal addresses always have a digit immediately after "t" (e.g. t1, t1s, vps/t7).
+    // Requiring \d prevents accidentally matching words like "tm" or "terminal".
+    const addrMatch = stdout.match(/\b(?:[a-z0-9_-]+\/)?t\d[0-9a-z]*\b/);
+    let address = addrMatch ? addrMatch[0] : undefined;
+    if (!address) {
+      const found = (await this.listPanes()).find(
+        (p) => p.name === input.name && p.lifecycle === 'live'
+      );
+      address = found?.address;
+    }
+    return {
+      pane: input.name,
+      address,
+      stdout
+    };
   }
 
-  async listPanes(): Promise<PaneInfo[]> {
-    const res = await this.runner.run(this.bin, ['ls', '--json']);
+  async listPanes(opts: { all?: boolean } = {}): Promise<PaneInfo[]> {
+    const args = opts.all ? ['ls', '--all', '--json'] : ['ls', '--json'];
+    const res = await this.runner.run(this.bin, args);
     if (res.exitCode !== 0) {
       return [];
     }
@@ -128,42 +193,10 @@ export class HerdrDriver {
     if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
       try {
         const parsed = JSON.parse(trimmed) as
-          | {
-              terminals?: Array<{
-                address?: string;
-                name?: string;
-                agent?: string;
-                cwd?: string;
-                state?: string;
-                status?: string;
-              }>;
-            }
-          | Array<{
-              address?: string;
-              name?: string;
-              agent?: string;
-              cwd?: string;
-              state?: string;
-              status?: string;
-            }>;
+          | { terminals?: RawHcTerminal[] }
+          | RawHcTerminal[];
         const list = Array.isArray(parsed) ? parsed : (parsed.terminals ?? []);
-        return list.map((t) => {
-          const label = t.name ?? t.address ?? 'unknown';
-          const rawState = `${t.status ?? ''} ${t.state ?? ''}`.trim();
-          const state: PaneState =
-            rawState.toLowerCase().includes('live') ||
-            rawState.toLowerCase().includes('running')
-              ? parsePaneState(t.status ?? 'idle')
-              : parsePaneState(rawState);
-          return {
-            name: label,
-            address: t.address,
-            agent: t.agent,
-            cwd: t.cwd,
-            state,
-            raw: JSON.stringify(t)
-          };
-        });
+        return list.map(parseJsonTerminal);
       } catch {
         // Fall through to plain-text parsing
       }
@@ -172,15 +205,22 @@ export class HerdrDriver {
     const panes: PaneInfo[] = [];
     for (const rawLine of res.stdout.split(/\r?\n/)) {
       const line = rawLine.trim();
-      if (!line || line.startsWith('NAME') || line.startsWith('AGENT') || line.startsWith('---')) {
+      if (
+        !line ||
+        line.startsWith('NAME') ||
+        line.startsWith('AGENT') ||
+        line.startsWith('---')
+      ) {
         continue;
       }
       const parts = line.split(/\s+/);
       const name = parts[0];
       if (!name) continue;
+      const state = parsePaneState(line);
       panes.push({
         name,
-        state: parsePaneState(line),
+        lifecycle: state === 'done' ? 'finished' : 'live',
+        state,
         raw: line
       });
     }
@@ -195,19 +235,38 @@ export class HerdrDriver {
     const trimmed = res.stdout.trim();
     if (trimmed.startsWith('{')) {
       try {
-        const parsed = JSON.parse(trimmed) as {
-          status?: string;
-          state?: string;
-        };
-        const rawState = `${parsed.status ?? ''} ${parsed.state ?? ''}`.trim();
-        if (parsed.status) return parsePaneState(parsed.status);
-        if (parsed.state === 'live' || parsed.state === 'running') return 'idle';
-        return parsePaneState(rawState);
+        const parsed = JSON.parse(trimmed) as RawHcTerminal;
+        return parseJsonTerminal(parsed).state;
       } catch {
         // Fall through to plain-text parsing
       }
     }
     return parsePaneState(`${res.stdout}\n${res.stderr}`);
+  }
+
+  async waitForInitialState(
+    name: string,
+    opts: { timeoutMs?: number; pollIntervalMs?: number } = {}
+  ): Promise<PaneState> {
+    const timeoutMs = opts.timeoutMs ?? 8000;
+    const pollIntervalMs = opts.pollIntervalMs ?? 400;
+    const deadline = Date.now() + timeoutMs;
+
+    let lastState: PaneState = 'unknown';
+    while (true) {
+      lastState = await this.getStatus(name);
+      if (
+        lastState === 'idle' ||
+        lastState === 'blocked' ||
+        lastState === 'done'
+      ) {
+        return lastState;
+      }
+      if (Date.now() >= deadline) {
+        return lastState;
+      }
+      await new Promise((resolve) => setTimeout(resolve, pollIntervalMs));
+    }
   }
 
   async sendPrompt(
@@ -273,11 +332,35 @@ export class HerdrDriver {
     return res.stdout;
   }
 
-  async killPane(name: string): Promise<void> {
-    await this.runner.run(this.bin, ['kill', name]);
+  async killPane(target: string): Promise<void> {
+    await this.runner.run(this.bin, ['kill', target]);
   }
 
-  async removePane(name: string): Promise<void> {
-    await this.runner.run(this.bin, ['rm', name]);
+  async removePane(target: string): Promise<void> {
+    await this.runner.run(this.bin, ['rm', target]);
+  }
+
+  async pruneFinishedPanes(filterNames?: string[]): Promise<string[]> {
+    const all = await this.listPanes({ all: true });
+    const filterSet = filterNames ? new Set(filterNames) : null;
+    const removed: string[] = [];
+    for (const pane of all) {
+      if (pane.lifecycle !== 'finished') continue;
+      if (filterSet && !filterSet.has(pane.name)) continue;
+      const target = pane.address ?? pane.name;
+      await this.removePane(target);
+      removed.push(pane.address ? `${pane.name}(${pane.address})` : pane.name);
+    }
+    return removed;
+  }
+
+  async attachPane(target: string): Promise<number> {
+    return new Promise((resolve, reject) => {
+      const child = spawn(this.bin, ['attach', target], {
+        stdio: 'inherit'
+      });
+      child.on('error', reject);
+      child.on('exit', (code) => resolve(code ?? 0));
+    });
   }
 }
