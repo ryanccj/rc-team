@@ -76,7 +76,7 @@ export const RoleAgentOverrideSchema = z.object({
 
 export const CustomAgentSpecSchema = z.object({
   command: z.string().min(1),
-  args: z.array(z.string()).default([])
+  args: z.array(z.string()).default(() => [])
 });
 
 export const LAYOUT_MODES = ['tab', 'split', 'headless'] as const;
@@ -89,9 +89,9 @@ export const TeamConfigSchema = z.object({
   layout: z.enum(LAYOUT_MODES).default('tab'),
   max_workers: z.number().int().min(1).max(16).default(3),
   roles: z
-    .record(z.enum(ROLES), RoleAgentOverrideSchema)
-    .default({}),
-  agents: z.record(z.string().min(1), CustomAgentSpecSchema).default({})
+    .partialRecord(z.enum(ROLES), RoleAgentOverrideSchema)
+    .default(() => ({})),
+  agents: z.record(z.string().min(1), CustomAgentSpecSchema).default(() => ({}))
 });
 export type TeamConfig = z.infer<typeof TeamConfigSchema>;
 
@@ -102,19 +102,19 @@ export const ProjectEntrySchema = z.object({
   forge: z.enum(FORGES).default('github'),
   access: z.enum(['read-only', 'read-write']).default('read-only'),
   autonomy: z.enum(AUTONOMY_LEVELS).default('balanced'),
-  skills: z.array(z.string().min(1)).default([])
+  skills: z.array(z.string().min(1)).default(() => [])
 });
 export type ProjectEntry = z.infer<typeof ProjectEntrySchema>;
 
 export const ProjectsConfigSchema = z.object({
-  projects: z.record(z.string().min(1), ProjectEntrySchema).default({})
+  projects: z.record(z.string().min(1), ProjectEntrySchema).default(() => ({}))
 });
 export type ProjectsConfig = z.infer<typeof ProjectsConfigSchema>;
 
 export const NodeEntrySchema = z.object({
   transport: z.enum(['local', 'ssh']).default('local'),
   host: z.string().min(1).optional(),
-  caps: z.array(z.string().min(1)).default(['cpu', 'git']),
+  caps: z.array(z.string().min(1)).default(() => ['cpu', 'git']),
   herdr: z.string().min(1).default('hc'),
   workdir: z.string().min(1).optional(),
   max_jobs: z.number().int().min(1).max(32).optional()
@@ -122,13 +122,13 @@ export const NodeEntrySchema = z.object({
 export type NodeEntry = z.infer<typeof NodeEntrySchema>;
 
 export const NodesConfigSchema = z.object({
-  nodes: z.record(z.string().min(1), NodeEntrySchema).default({
+  nodes: z.record(z.string().min(1), NodeEntrySchema).default(() => ({
     local: {
-      transport: 'local',
+      transport: 'local' as const,
       caps: ['cpu', 'git'],
       herdr: 'hc'
     }
-  })
+  }))
 });
 export type NodesConfig = z.infer<typeof NodesConfigSchema>;
 
@@ -139,11 +139,11 @@ export const GatesPolicySchema = z.object({
       max_files: z.number().int().min(1).default(15),
       sensitive: z
         .array(z.string().min(1))
-        .default(['migrations/**', 'k8s/**', 'infra/**', '**/auth/**', '**/.env*']),
+        .default(() => ['migrations/**', 'k8s/**', 'infra/**', '**/auth/**', '**/.env*']),
       block_breaking: z.boolean().default(true),
       block_deps: z.boolean().default(true)
     })
-    .default({}),
+    .prefault({}),
   external: z
     .object({
       comment: z.enum(GATE_DECISIONS).default('ask'),
@@ -152,7 +152,7 @@ export const GatesPolicySchema = z.object({
       email: z.enum(GATE_DECISIONS).default('ask'),
       gpu: z.enum(GATE_DECISIONS).default('ask')
     })
-    .default({})
+    .prefault({})
 });
 export type GatesPolicy = z.infer<typeof GatesPolicySchema>;
 

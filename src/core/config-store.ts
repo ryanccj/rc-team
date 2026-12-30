@@ -29,7 +29,7 @@ export async function fileExists(target: string): Promise<boolean> {
 
 export async function readYamlFile<T>(
   filePath: string,
-  schema: z.ZodType<T, z.ZodTypeDef, unknown>,
+  schema: z.ZodType<T>,
   fallback: () => T
 ): Promise<T> {
   if (!(await fileExists(filePath))) {
@@ -40,7 +40,7 @@ export async function readYamlFile<T>(
   const result = schema.safeParse(parsed);
   if (!result.success) {
     const detail = result.error.issues
-      .map((i) => `${i.path.join('.') || '(root)'}: ${i.message}`)
+      .map((i) => `${i.path.map(String).join('.') || '(root)'}: ${i.message}`)
       .join('; ');
     throw new Error(`Invalid YAML in ${filePath}: ${detail}`);
   }
