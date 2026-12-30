@@ -18,8 +18,6 @@
 - **[rc-flow](https://github.com/ryanccj/rc-flow) — 單專案規格與交付管線**：作為每個納管 repo 內部的工程協定（`specs/`、`rc lint`、`/rc-explore` → `/rc-plan` → `/rc-gate` → `/rc-apply` → `/rc-review` → `/rc-pr` → `/rc-archive` 與 `/rc-research`），確保每個實作與實驗都有可追溯的規格與測試證據。
 - **跨專案雙層狀態管理（`~/.team/`）**：透過 Node.js 內建 `node:sqlite`（WAL 模式 + `ledger.jsonl` 匯出），將 PM 的業務交付 **`status`**（`backlog | todo | in_progress | blocked | done`）與 TM 的工程階段 **`stage`**（`none | explore | plan | gate | research | apply | review | pr | archive`）及任務依賴圖獨立管理，免裝任何外部資料庫 daemon。
 
----
-
 ## 架構與工作流
 
 ```mermaid
@@ -42,8 +40,6 @@ flowchart TD
 
 - **雙層狀態機隔離**：PM 維護對齊 Jira / Linear 看板的業務 `status`；TM 維護對齊 `rc-flow` 的工程 `stage` 與執行任務 `tasks`。兩邊透過單向里程碑提示聯動（`todo` 浮現給 TM 接單；進入 `explore/plan` 建議轉 `in_progress`；`archive` 後通知 PM 驗收 AC 並結案為 `done`）。
 - **保持 TM 上下文乾淨**：TM 常駐 pane 不直接掃描大型程式碼庫或寫產品碼，而是每個階段透過 `hc` 啟動全新的短命 Worker（天然對齊 `rc-flow` 的上下文隔離）；僅在同一個本機 repo 同時開啟第 2 個寫碼 `dev` 時才自動建立 `git worktree`。
-
----
 
 ## 快速開始
 
@@ -92,8 +88,6 @@ npm install -g rc-team@latest
 rc-team update --dry-run
 rc-team update
 ```
-
----
 
 ## 日常開發流程
 
@@ -181,8 +175,6 @@ rc-team spawn -r dev -p my-app -t T-001 --agent copilot
 
 </details>
 
----
-
 ## 角色總覽
 
 | 角色 | 生命週期 | 核心職責與邊界 | 範本 |
@@ -193,8 +185,6 @@ rc-team spawn -r dev -p my-app -t T-001 --agent copilot
 | **Dev** | 按需（repo / worktree） | Track A 工程交付：`/rc-explore`、`/rc-plan`、獨立乾淨上下文的 `/rc-apply` TDD、`/rc-debug`、`/rc-pr`。 | [`dev.md`](./templates/roles/dev.md) |
 | **DS** | 按需（叢集節點） | Track B 資料科學／實證研究（`/rc-research`）：模型與演算法開發、系統效能 autoresearch、GPU 訓練與調參，產出可重現的 `report.md`。 | [`ds.md`](./templates/roles/ds.md) |
 
----
-
 ## 跨工具與外部系統相容性
 
 | 層級 | 內建支援 | 本機 / 自訂擴充方式 |
@@ -204,7 +194,13 @@ rc-team spawn -r dev -p my-app -t T-001 --agent copilot
 | **Forge Adapter（Dev / TM）** | `github`（`gh`）、`gitlab`（`glab`） | 依專案於 `~/.team/projects.yaml` 個別指定 |
 | **終端執行層** | `herdr-app`（桌面）與 `herdr` TUI（本機 / SSH），統一走 `hc` | 遠端 SSH 節點宣告於 `~/.team/nodes.yaml` |
 
----
+## 選配：Herdr 並排模式的側邊欄標籤
+
+使用 `rc-team up --layout split` 時，**PM** 與 **TM** 共用 `PM | TM` 分頁，Herdr 側邊欄預設可能兩列都只顯示分頁名稱。把這句交給你的 coding agent 即可自動處理：
+
+```text
+檢視我目前的 Herdr 設定，客製化 Agents 側邊欄讓並排中的 pane 優先顯示各自名稱（`PM` / `TM`）而非只顯示共用分頁名稱；保留我既有設定，勿直接覆蓋內建檔案。
+```
 
 ## 狀態目錄與設定架構
 
@@ -228,8 +224,6 @@ rc-team spawn -r dev -p my-app -t T-001 --agent copilot
 - **分級自治（`gates.yaml`）**：只有當 QA 審查為 `APPROVE`、`rc lint` 通過、變更檔案數在 `max_files` 內、未觸及敏感路徑（`migrations/**`、`k8s/**`、`**/auth/**`）且專案自治等級非 `conservative` 時，工程關卡才會回傳 `allow`。對外寫入（`comment`、`merge`、`email`、`gpu`）預設皆為 `ask`，建立信任後再依需求放寬。
 - **並行上限控管（`max_workers` 與 `max_jobs`）**：`config.yaml` 中的 `max_workers`（預設 `3`）僅限制執行型 Worker（`dev` + `ds`）的並行數，不包含 `qa` Worker（避免死鎖）。此外，可在 `nodes.yaml` 為個別節點設定選配 `max_jobs`（例如 GPU 節點設 `max_jobs: 1`），防止同一台運算節點同時被塞入多個衝突任務。
 
----
-
 ## 參考來源
 
 `rc-team` 的架構設計借鏡以下開源專案的核心思維：
@@ -240,8 +234,6 @@ rc-team spawn -r dev -p my-app -t T-001 --agent copilot
 | [gastownhall/beads](https://github.com/gastownhall/beads) *(原 `steveyegge/beads`)* | 任務依賴圖帳本（`ready`、原子 `claim`、`close` 自動解鎖）、跨 session `remember` 記憶、`prime` 上下文注入與 JSONL 匯出 |
 | [herdrdev/herdr](https://github.com/herdrdev/herdr)（`hc`） | 原生支援 Agent `idle` / `working` / `blocked` 狀態偵測與遠端 `--on <machine>` SSH 派工的終端執行層 |
 | [ryanccj/rc-flow](https://github.com/ryanccj/rc-flow) | 單專案規格驅動管線（`specs/`、`rc lint`、Track A 交付 + Track B `rc-research`）、上下文隔離與安全升級機制 |
-
----
 
 ## 開發與驗證
 

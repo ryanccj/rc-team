@@ -18,8 +18,6 @@
 - **[rc-flow](https://github.com/ryanccj/rc-flow) — Per-repository spec & delivery pipeline**: Serves as the underlying engineering protocol (`specs/`, `rc lint`, `/rc-explore` → `/rc-plan` → `/rc-gate` → `/rc-apply` → `/rc-review` → `/rc-pr` → `/rc-archive`, plus `/rc-research`) inside each managed repository.
 - **Dual-layer cross-project state (`~/.team/`)**: Uses Node.js built-in `node:sqlite` (WAL mode + `ledger.jsonl` export) to separate PM delivery **`status`** (`backlog | todo | in_progress | blocked | done`) from TM engineering **`stage`** (`none | explore | plan | gate | research | apply | review | pr | archive`) and a dependency-aware task DAG—with zero external database daemons.
 
----
-
 ## Architecture & Workflow
 
 ```mermaid
@@ -42,8 +40,6 @@ flowchart TD
 
 - **Two-layer state isolation**: PM owns business delivery `status` (aligned 1:1 with Jira/Linear boards); TM owns engineering `stage` and execution `tasks`. Updates project one-way (`todo` surfaces work for TM; `explore/plan` suggests `in_progress`; `archive` signals PM to verify acceptance criteria and close as `done`).
 - **Context-clean TM**: TM never floods its persistent session reading large source trees or editing production code. It spawns fresh ephemeral workers per phase—matching `rc-flow`'s context isolation—and allocates a `git worktree` only when a second concurrent writing `dev` targets the same local repository.
-
----
 
 ## Quick Start
 
@@ -92,8 +88,6 @@ npm install -g rc-team@latest
 rc-team update --dry-run
 rc-team update
 ```
-
----
 
 ## Daily Workflow
 
@@ -181,8 +175,6 @@ Custom CLI binaries or extra flags can also be declared under `agents:` in `~/.t
 
 </details>
 
----
-
 ## Roles Overview
 
 | Role | Lifecycle | Focus & Guardrails | Template |
@@ -193,8 +185,6 @@ Custom CLI binaries or extra flags can also be declared under `agents:` in `~/.t
 | **Dev** | Ephemeral (repo / worktree) | Track A execution: `/rc-explore`, `/rc-plan`, fresh-context `/rc-apply` TDD, `/rc-debug`, `/rc-pr`. | [`dev.md`](./templates/roles/dev.md) |
 | **DS** | Ephemeral (cluster node) | Track B Data Scientist / Empirical Researcher: `/rc-research`, model/algorithm R&D, system perf autoresearch, baselines & reproducible `report.md`. | [`ds.md`](./templates/roles/ds.md) |
 
----
-
 ## Cross-Harness & Adapter Compatibility
 
 | Layer | Supported Built-Ins | Local / Custom Extension |
@@ -204,7 +194,13 @@ Custom CLI binaries or extra flags can also be declared under `agents:` in `~/.t
 | **Forge Adapters (Dev/TM)** | `github` (`gh`), `gitlab` (`glab`) | Configured per project in `~/.team/projects.yaml` |
 | **Terminal Runtime** | `herdr-app` (desktop) & `herdr` TUI (local/SSH) via `hc` | Remote SSH nodes declared in `~/.team/nodes.yaml` |
 
----
+## Optional: Herdr Sidebar Labels for Split Panes
+
+When using `rc-team up --layout split`, **PM** and **TM** share one `PM | TM` tab, so Herdr's sidebar may show the tab name for both rows. Pass this prompt to your coding agent to customize it:
+
+```text
+Inspect my Herdr setup and customize the Agents sidebar so split panes display each pane's own name (`PM` / `TM`) instead of only the shared tab name. Keep existing settings intact and never overwrite built-in files in place.
+```
 
 ## State & Directory Architecture
 
@@ -228,8 +224,6 @@ Runtime state lives strictly in **`~/.team/`** (overridable via `RC_TEAM_HOME`),
 - **Tiered Autonomy (`gates.yaml`)**: Engineering gates return `allow` only when QA verdict is `APPROVE`, `rc lint` passes, changed files stay within `max_files`, no sensitive paths (`migrations/**`, `k8s/**`, `**/auth/**`) are touched, and project autonomy is not `conservative`. External writes (`comment`, `merge`, `email`, `gpu`) default to `ask` until you explicitly relax them.
 - **Concurrency Limits (`max_workers` & `max_jobs`)**: `max_workers` in `config.yaml` (default `3`) caps concurrent execution workers (`dev` + `ds`); read-only `qa` workers are exempt so `/rc-gate` and `/rc-review` can never be deadlocked or starved when execution slots are full. Individual nodes in `nodes.yaml` can also declare `max_jobs` (e.g. `max_jobs: 1` for a GPU node) to prevent overlapping jobs on shared hardware.
 
----
-
 ## References
 
 `rc-team` synthesizes architectural patterns from four key open-source projects:
@@ -240,8 +234,6 @@ Runtime state lives strictly in **`~/.team/`** (overridable via `RC_TEAM_HOME`),
 | [gastownhall/beads](https://github.com/gastownhall/beads) *(orig. `steveyegge/beads`)* | Dependency-graph task ledger (`ready`, atomic `claim`, `close` unblocking), persistent `remember` memory, `prime` context injection, and JSONL interchange |
 | [herdrdev/herdr](https://github.com/herdrdev/herdr) (`hc`) | Agent-native terminal multiplexer with live `idle`/`working`/`blocked` status detection and remote `--on <machine>` SSH execution |
 | [ryanccj/rc-flow](https://github.com/ryanccj/rc-flow) | Per-repository spec-driven pipeline (`specs/`, `rc lint`, Track A delivery + Track B `rc-research`), context isolation, and safe manifest-tracked updates |
-
----
 
 ## Development
 
