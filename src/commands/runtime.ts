@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import type { LayoutMode, WorkerRole } from '../core/config-schema.js';
 import {
+  fileExists,
   readNodesConfig,
   readProjectsConfig,
   readTeamConfig,
@@ -64,9 +65,15 @@ export async function runUp(opts: {
   runner?: CommandRunner;
 } = {}): Promise<UpResult> {
   const paths = getTeamPaths(opts.home);
+  if (!(await fileExists(paths.home))) {
+    throw new Error(
+      `State directory "${paths.home}" is not initialized. Run "rct init" first.`
+    );
+  }
   const config = await readTeamConfig(paths);
   const layout: LayoutMode = opts.layout ?? config.layout ?? 'tab';
   const driver = new HerdrDriver({ bin: config.herdr, runner: opts.runner });
+  await driver.assertAvailable();
   const appDriver = new HerdrAppDriver({ runner: opts.runner });
 
   const targetRoles: PersistentRole[] =
@@ -332,6 +339,9 @@ export async function runSpawn(opts: {
       }
     }
 
+    const driver = new HerdrDriver({ bin: config.herdr, runner });
+    await driver.assertAvailable();
+
     // Write structured worker kickoff brief to ~/.team/inbox/
     await fs.mkdir(paths.inboxDir, { recursive: true });
     const briefFile = `task-${(opts.taskId ?? paneName).toLowerCase()}.md`;
@@ -362,7 +372,6 @@ export async function runSpawn(opts: {
     ];
     await fs.writeFile(briefPath, `${briefLines.join('\n')}\n`, 'utf8');
 
-    const driver = new HerdrDriver({ bin: config.herdr, runner });
     await driver.spawnPane({
       name: paneName,
       command: resolvedAgent.command,

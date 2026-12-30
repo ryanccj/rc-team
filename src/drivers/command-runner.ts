@@ -44,14 +44,31 @@ export class SystemCommandRunner implements CommandRunner {
     } catch (error) {
       const err = error as {
         code?: number | string;
+        killed?: boolean;
+        signal?: NodeJS.Signals | null;
         stdout?: string;
         stderr?: string;
         message?: string;
       };
+      const exitCode = typeof err.code === 'number' ? err.code : 1;
+      const stdout = String(err.stdout ?? '');
+      const rawStderr = String(err.stderr ?? '');
+      let stderr = rawStderr;
+      if (stderr.trim().length === 0) {
+        if (err.killed && err.signal) {
+          const timeoutNote =
+            options.timeoutMs !== undefined ? ` after ${options.timeoutMs}ms` : '';
+          stderr = `Command "${file}" terminated by ${err.signal}${timeoutNote}`;
+        } else if (err.message && err.message.trim().length > 0) {
+          stderr = err.message.trim();
+        } else {
+          stderr = `Command "${file}" failed with exit code ${exitCode}`;
+        }
+      }
       return {
-        exitCode: typeof err.code === 'number' ? err.code : 1,
-        stdout: String(err.stdout ?? ''),
-        stderr: String(err.stderr ?? err.message ?? '')
+        exitCode,
+        stdout,
+        stderr
       };
     }
   }

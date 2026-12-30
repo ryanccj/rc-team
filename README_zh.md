@@ -14,7 +14,7 @@
 
 **rc-team** 是一套輕量級的虛擬開發團隊編排與跨專案狀態管理工具，支援 **Antigravity**、**Claude Code**、**Codex** 與 **Copilot CLI**。它將常駐的 **PM** 與 **TM** 搭配按需啟動的 **Dev**、**DS** 與 **QA** 角色，把跨專案進度、外部 Issue Tracker 與人工審核閘門與產品程式碼庫乾淨隔離。
 
-- **[herdr](https://herdr.dev) — 終端多工與跨機執行層**：讓各角色的終端 session 在斷線或關閉視窗後持續存活，原生偵測 `idle` / `working` / `blocked` 狀態，並透過 `--on <host>` 指揮遠端 SSH / GPU 節點；桌面端 `herdr-app` 與遠端終端 `herdr` TUI 行為完全一致。
+- **[herdr-core](https://github.com/herdrdev/herdr-core) — 終端多工與跨機執行層**：讓各角色的終端 session 在斷線或關閉視窗後持續存活，原生偵測 `idle` / `working` / `blocked` 狀態，並透過 `--on <host>` 指揮遠端 SSH / GPU 節點；支援桌面端 `herdr-app` 與遠端 SSH 終端 [`hc-tui`](https://github.com/followcat/hc-tui) / `rct attach`。
 - **[rc-flow](https://github.com/ryanccj/rc-flow) — 單專案規格與交付管線**：作為每個納管 repo 內部的工程協定（`specs/`、`rc lint`、`/rc-explore` → `/rc-plan` → `/rc-gate` → `/rc-apply` → `/rc-review` → `/rc-pr` → `/rc-archive` 與 `/rc-research`），確保每個實作與實驗都有可追溯的規格與測試證據。
 - **跨專案雙層狀態管理（`~/.team/`）**：透過 Node.js 內建 `node:sqlite`（WAL 模式 + `ledger.jsonl` 匯出），將 PM 的業務交付 **`status`**（`backlog | todo | in_progress | blocked | done`）與 TM 的工程階段 **`stage`**（`none | explore | plan | gate | research | apply | review | pr | archive`）及任務依賴圖獨立管理，免裝任何外部資料庫 daemon。
 
@@ -43,7 +43,9 @@ flowchart TD
 
 ## 快速開始
 
-環境需求：**Node.js `>= 22.0.0`**、**[herdr](https://herdr.dev)（`hc`）**，以及至少一個支援的 AI CLI（`claude`、`codex`、`copilot` 或 `agy`）。
+環境需求：**Node.js `>= 22.0.0`**、**[herdr-core](https://github.com/herdrdev/herdr-core)**，以及至少一個支援的 AI CLI（`claude`、`codex`、`copilot` 或 `agy`）。
+
+> **遠端 / SSH 終端介面提示**：`herdr` TUI 不適用於 `herdr-core`。遠端伺服器可直接安裝 [`hc-tui`](https://github.com/followcat/hc-tui)（`curl -fsSL https://followcat.github.io/hc-tui/install.sh | sh`，或安裝 `herdr-core`（`curl -fsSL https://releases.herdr.dev/core/install.sh | sh`）並搭配 `rc-team attach` 使用。
 
 ```bash
 # 全域安裝（提供 `rc-team` 與簡寫 `rct`）
@@ -59,10 +61,10 @@ rc-team project add ~/projects/api-svc --tracker jira --forge gitlab
 # 選配：註冊 ~/.ssh/config 裡的遠端 GPU / 叢集節點
 rc-team node add gpu-01 --ssh jupyter-gpu-node --caps gpu,cuda --max-jobs 1
 
-# 健檢 Node、hc、AI CLI、專案與 SSH 節點狀態
+# 健檢 Node、herdr-core、AI CLI、專案與 SSH 節點狀態
 rc-team doctor
 
-# 透過 Herdr 啟動常駐的 PM 與 TM panes（同步顯示於 herdr-app 或 herdr TUI）
+# 透過 herdr-core 啟動常駐的 PM 與 TM panes（同步顯示於 herdr-app 或 hc-tui）
 # 在 herdr-app 下會立刻開出全大寫「PM」與「TM」分頁，首次發話時自動透過 ~/.team/AGENTS.md 載入角色
 rc-team up
 ```
@@ -76,7 +78,7 @@ rc-team up --layout split     # 將活著的 PM + TM 原地切換成左右並排
 rc-team up --layout tab       # 切回各自獨立分頁（不重啟對話）
 rc-team up tm                 # 單獨重開被關掉或 /exit 退出的 TM（不影響 PM）
 rc-team up tm --restart       # 強制重啟 TM 以洗淨上下文或套用剛切換的新 CLI
-rc-team attach pm             # 在遠端 SSH / herdr TUI 直接接管畫面（Ctrl+\ 脫離）
+rc-team attach pm             # 在遠端 SSH 伺服器直接接管畫面（Ctrl+\ 脫離）
 rc-team down                  # 停止並移除 PM/TM 紀錄，不留 exit 屍體
 rc-team clean --worktrees     # 清理已結束的終端紀錄與過期 .worktrees/
 ```
@@ -158,7 +160,7 @@ rc-team spawn -r dev -p my-app -t T-001 --agent copilot
 | `rc-team use [role] [agent] [-m <model>] [--clear]` | 檢視或熱切換全域與各角色使用的 AI CLI |
 | `rc-team project add\|list\|remove` | 管理 `~/.team/projects.yaml` 納管專案白名單 |
 | `rc-team node add\|list\|remove` | 管理 `~/.team/nodes.yaml` 本機與遠端 SSH / GPU 節點 |
-| `rc-team doctor [--skip-ssh] [--json]` | 檢查 Node、`hc`、AI CLI、專案、Adapter 與 SSH 連線 |
+| `rc-team doctor [--skip-ssh] [--json]` | 檢查 Node、`herdr-core`、AI CLI、專案、Adapter 與 SSH 連線 |
 | `rc-team item create\|list\|show\|status\|stage` | 管理 Work Item（PM `status` 與 TM `stage` 雙層狀態） |
 | `rc-team task create\|ready\|claim\|close [--cleanup]` | 管理 TM 執行任務依賴圖（支援原子認領、自動解鎖與收工清理） |
 | `rc-team tracker list\|import\|comment\|sync` | 透過 Linear/GitHub/GitLab/Jira 列出、匯入單據，或在 `gates.yaml` 把關下回寫 |
@@ -192,7 +194,7 @@ rc-team spawn -r dev -p my-app -t T-001 --agent copilot
 | **AI CLI** | `claude`、`codex`、`copilot`、`agy` | 可於 `~/.team/config.yaml` 的 `agents:` 自訂任意指令 |
 | **Tracker Adapter（PM）** | `linear`（GraphQL API）、`github`（`gh`）、`gitlab`（`glab`）、`jira`（可插拔 CLI 橋接） | 使用者本機自訂 Adapter 或 CLI 封裝放於 `~/.team/adapters/` |
 | **Forge Adapter（Dev / TM）** | `github`（`gh`）、`gitlab`（`glab`） | 依專案於 `~/.team/projects.yaml` 個別指定 |
-| **終端執行層** | `herdr-app`（桌面）與 `herdr` TUI（本機 / SSH），統一走 `hc` | 遠端 SSH 節點宣告於 `~/.team/nodes.yaml` |
+| **終端執行層** | `herdr-app`（ADE）與 `hc-tui` (第三方 TUI)，統一走 `herdr-core` | 遠端 SSH 節點宣告於 `~/.team/nodes.yaml` |
 
 ## 選配：Herdr 並排模式的側邊欄標籤
 
@@ -232,7 +234,8 @@ rc-team spawn -r dev -p my-app -t T-001 --agent copilot
 | :--- | :--- |
 | [bmad-code-org/BMAD-METHOD](https://github.com/bmad-code-org/BMAD-METHOD) | 提煉資深角色思考框架（PM、Architect/TM、QA/Test Architect、Developer）與檔案契約交接，去除過於厚重的多角色流程 |
 | [gastownhall/beads](https://github.com/gastownhall/beads) *(原 `steveyegge/beads`)* | 任務依賴圖帳本（`ready`、原子 `claim`、`close` 自動解鎖）、跨 session `remember` 記憶、`prime` 上下文注入與 JSONL 匯出 |
-| [herdrdev/herdr](https://github.com/herdrdev/herdr)（`hc`） | 原生支援 Agent `idle` / `working` / `blocked` 狀態偵測與遠端 `--on <machine>` SSH 派工的終端執行層 |
+| [herdrdev/herdr-core](https://github.com/herdrdev/herdr-core) | 原生支援 Agent `idle` / `working` / `blocked` 狀態偵測與遠端 `--on <machine>` SSH 派工的常駐終端執行層 |
+| [followcat/hc-tui](https://github.com/followcat/hc-tui) | 對應 `herdr-core` 的社群終端介面，於 SSH 環境提供即時側邊欄、分頁與分割視窗 |
 | [ryanccj/rc-flow](https://github.com/ryanccj/rc-flow) | 單專案規格驅動管線（`specs/`、`rc lint`、Track A 交付 + Track B `rc-research`）、上下文隔離與安全升級機制 |
 
 ## 開發與驗證

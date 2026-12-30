@@ -279,4 +279,35 @@ describe('rc-team HQ lifecycle (init -> use -> project/node -> up/spawn -> updat
     });
     expect(qaSpawned.role).toBe('qa');
   });
+
+  it('fails fast in runUp when state directory is uninitialized or hc is missing', async () => {
+    const missingHome = path.join(
+      os.tmpdir(),
+      `rc-team-uninit-${Date.now()}-${Math.random().toString(16).slice(2)}`
+    );
+    let called = false;
+    const trackingRunner: CommandRunner = {
+      async run() {
+        called = true;
+        return { exitCode: 0, stdout: '', stderr: '' };
+      }
+    };
+
+    await expect(
+      runUp({ home: missingHome, runner: trackingRunner })
+    ).rejects.toThrow(/rct init/);
+    expect(called).toBe(false);
+
+    const home = await makeTempDir('rc-team-missing-hc-');
+    await runInit({ home });
+    const missingHcRunner: CommandRunner = {
+      async run() {
+        return { exitCode: 1, stdout: '', stderr: 'spawn hc ENOENT' };
+      }
+    };
+
+    await expect(runUp({ home, runner: missingHcRunner })).rejects.toThrow(
+      /releases\.herdr\.dev\/core\/install\.sh/
+    );
+  });
 });

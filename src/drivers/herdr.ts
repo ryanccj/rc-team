@@ -2,8 +2,28 @@ import { spawn } from 'node:child_process';
 import type { NodeEntry, NodesConfig } from '../core/config-schema.js';
 import {
   SystemCommandRunner,
-  type CommandRunner
+  type CommandRunner,
+  type RunCommandResult
 } from './command-runner.js';
+
+export const HERDR_CORE_INSTALL_CMD =
+  'curl -fsSL https://releases.herdr.dev/core/install.sh | sh';
+export const HC_TUI_INSTALL_CMD =
+  'curl -fsSL https://followcat.github.io/hc-tui/install.sh | sh';
+
+export interface HerdrAvailability {
+  available: boolean;
+  version?: string;
+  detail: string;
+}
+
+function formatCommandFailure(res: RunCommandResult): string {
+  return (
+    res.stderr.trim() ||
+    res.stdout.trim() ||
+    `command exited with code ${res.exitCode}`
+  );
+}
 
 export type PaneState = 'idle' | 'working' | 'blocked' | 'done' | 'unknown';
 export type PaneLifecycle = 'live' | 'finished';
@@ -130,9 +150,41 @@ export class HerdrDriver {
     this.runner = opts.runner ?? new SystemCommandRunner();
   }
 
+  async checkAvailability(): Promise<HerdrAvailability> {
+    const res = await this.runner.run(this.bin, ['--version'], {
+      timeoutMs: 5000
+    });
+    if (res.exitCode === 0) {
+      const firstLine =
+        (res.stdout || res.stderr).split(/\r?\n/)[0]?.trim() || 'ok';
+      return {
+        available: true,
+        version: firstLine,
+        detail: firstLine
+      };
+    }
+    return {
+      available: false,
+      detail: formatCommandFailure(res)
+    };
+  }
+
   async isAvailable(): Promise<boolean> {
-    const res = await this.runner.run(this.bin, ['--version']);
-    return res.exitCode === 0;
+    return (await this.checkAvailability()).available;
+  }
+
+  async assertAvailable(): Promise<void> {
+    const status = await this.checkAvailability();
+    if (status.available) return;
+    throw new Error(
+      [
+        `Required herdr-core binary "${this.bin}" was not found in PATH (${status.detail}).`,
+        'Install herdr-core:',
+        `  ${HERDR_CORE_INSTALL_CMD}`,
+        'Or install hc-tui (includes herdr-core) for SSH/headless servers:',
+        `  ${HC_TUI_INSTALL_CMD}`
+      ].join('\n')
+    );
   }
 
   async spawnPane(
@@ -161,7 +213,7 @@ export class HerdrDriver {
     });
     if (res.exitCode !== 0) {
       throw new Error(
-        `Failed to spawn pane "${input.name}" via ${this.bin}: ${res.stderr.trim() || res.stdout.trim()}`
+        `Failed to spawn pane "${input.name}" via ${this.bin}: ${formatCommandFailure(res)}`
       );
     }
 
@@ -284,7 +336,7 @@ export class HerdrDriver {
     const res = await this.runner.run(this.bin, ['send', name, message]);
     if (res.exitCode !== 0) {
       throw new Error(
-        `Failed to send prompt to "${name}": ${res.stderr.trim() || res.stdout.trim()}`
+        `Failed to send prompt to "${name}": ${formatCommandFailure(res)}`
       );
     }
   }
@@ -293,7 +345,7 @@ export class HerdrDriver {
     const res = await this.runner.run(this.bin, ['keys', name, ...keys]);
     if (res.exitCode !== 0) {
       throw new Error(
-        `Failed to send keys to "${name}": ${res.stderr.trim() || res.stdout.trim()}`
+        `Failed to send keys to "${name}": ${formatCommandFailure(res)}`
       );
     }
   }
@@ -311,7 +363,7 @@ export class HerdrDriver {
     });
     if (res.exitCode !== 0) {
       throw new Error(
-        `Failed waiting for pane "${name}": ${res.stderr.trim() || res.stdout.trim()}`
+        `Failed waiting for pane "${name}": ${formatCommandFailure(res)}`
       );
     }
     return res.stdout;
@@ -326,7 +378,7 @@ export class HerdrDriver {
     ]);
     if (res.exitCode !== 0) {
       throw new Error(
-        `Failed reading pane "${name}": ${res.stderr.trim() || res.stdout.trim()}`
+        `Failed reading pane "${name}": ${formatCommandFailure(res)}`
       );
     }
     return res.stdout;

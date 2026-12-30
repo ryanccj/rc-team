@@ -12,6 +12,10 @@ import {
   type CommandRunner
 } from '../drivers/command-runner.js';
 import { HerdrAppDriver } from '../drivers/herdr-app.js';
+import {
+  HERDR_CORE_INSTALL_CMD,
+  HerdrDriver
+} from '../drivers/herdr.js';
 
 export interface DoctorCheck {
   name: string;
@@ -70,21 +74,29 @@ export async function runDoctor(opts: {
   });
 
   const config = await readTeamConfig(paths);
-  const hcCheck = await checkBinary(runner, config.herdr);
+  const herdrDriver = new HerdrDriver({ bin: config.herdr, runner });
+  const hcStatus = await herdrDriver.checkAvailability();
   checks.push({
-    name: `herdr (${config.herdr})`,
-    ok: hcCheck.ok,
-    detail: hcCheck.detail
+    name: 'herdr-core',
+    ok: hcStatus.available,
+    detail: hcStatus.available
+      ? (hcStatus.version ?? 'ok')
+      : `${config.herdr} not found in PATH — install: ${HERDR_CORE_INSTALL_CMD}`
   });
 
   const appDriver = new HerdrAppDriver({ runner });
   const appAvailable = await appDriver.isAvailable();
+  const hcTuiCheck = appAvailable
+    ? { ok: false, detail: '' }
+    : await checkBinary(runner, 'hc-tui');
   checks.push({
     name: 'herdr-app',
     ok: true,
     detail: appAvailable
       ? `connected (layout=${config.layout})`
-      : 'not active (TUI / headless hc mode)'
+      : hcTuiCheck.ok
+        ? `not active (hc-tui detected: ${hcTuiCheck.detail}; or use "rct attach")`
+        : 'not active (headless mode; use "rct attach" or install hc-tui)'
   });
 
   const detectedAgents: string[] = [];
@@ -151,7 +163,9 @@ export async function runDoctor(opts: {
   }
 
   const ok = checks
-    .filter((c) => c.name === 'node' || c.name === 'state')
+    .filter(
+      (c) => c.name === 'node' || c.name === 'state' || c.name === 'herdr-core'
+    )
     .every((c) => c.ok);
   return { ok, checks };
 }

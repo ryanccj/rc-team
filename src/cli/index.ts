@@ -291,11 +291,14 @@ export function buildProgram(): Command {
   // --- doctor ---
   program
     .command('doctor')
-    .description('Verify Node, Herdr, AI CLIs, registered projects, and SSH nodes')
+    .description('Verify Node, herdr-core, AI CLIs, registered projects, and SSH nodes')
     .option('--skip-ssh', 'Skip SSH connectivity probes')
     .option('--json', 'Output JSON')
     .action(async (opts: { skipSsh?: boolean; json?: boolean }) => {
       const report = await runDoctor({ skipSsh: opts.skipSsh });
+      if (!report.ok) {
+        process.exitCode = 1;
+      }
       if (opts.json) {
         console.log(JSON.stringify(report, null, 2));
         return;
@@ -811,7 +814,7 @@ export function buildProgram(): Command {
   // --- runtime (up / down / attach / clean / status / spawn / send) ---
   program
     .command('up')
-    .description('Start or rearrange persistent PM and TM panes via Herdr (hc)')
+    .description('Start or rearrange persistent PM and TM panes via herdr-core')
     .argument('[role]', 'Optional single role to target (pm|tm)')
     .option('--pm <agent>', 'Override agent CLI for PM')
     .option('--tm <agent>', 'Override agent CLI for TM')
@@ -867,7 +870,7 @@ export function buildProgram(): Command {
           console.log(chalk.cyan(`Arranged in herdr-app (layout=${res.layout}).`));
         } else if (res.layout !== 'headless') {
           console.log(
-            chalk.dim('Headless/TUI mode: open panes via your herdr TUI sidebar or "rct attach pm" / "rct attach tm".')
+            chalk.dim('Headless mode: open panes via "hc-tui", "hc", or "rct attach pm" / "rct attach tm".')
           );
         }
       }
@@ -875,7 +878,7 @@ export function buildProgram(): Command {
 
   program
     .command('down')
-    .description('Stop and remove managed PM/TM panes via Herdr (hc)')
+    .description('Stop and remove managed PM/TM panes via herdr-core')
     .argument('[role]', 'Optional single role to stop (pm|tm)')
     .option('--all', 'Also stop active dev-*/ds-*/qa-* worker panes')
     .action(async (role: string | undefined, opts: { all?: boolean }) => {

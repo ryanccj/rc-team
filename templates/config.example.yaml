@@ -1,7 +1,7 @@
 # Default agent harness: claude | codex | copilot | agy
 agent: claude
 herdr: hc
-# Default herdr-app window layout: tab | split | headless (remote TUI auto-degrades to headless)
+# Default herdr-app window layout: tab | split | headless (headless/SSH auto-degrades without herdr-app)
 layout: tab
 # Max concurrent execution workers (dev + ds only; read-only `qa` is exempt to prevent deadlocks)
 max_workers: 3

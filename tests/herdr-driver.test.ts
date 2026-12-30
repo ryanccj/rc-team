@@ -204,4 +204,35 @@ describe('HerdrDriver & capability node routing', () => {
     });
     expect(res.address).toBe('t1s');
   });
+
+  it('reports actionable install hints when herdr-core binary is missing', async () => {
+    const runner = new FakeRunner(() => ({
+      exitCode: 1,
+      stdout: '',
+      stderr: 'spawn hc ENOENT'
+    }));
+    const driver = new HerdrDriver({ bin: 'hc', runner });
+
+    const status = await driver.checkAvailability();
+    expect(status.available).toBe(false);
+    expect(status.detail).toContain('ENOENT');
+
+    await expect(driver.assertAvailable()).rejects.toThrow(
+      /releases\.herdr\.dev\/core\/install\.sh/
+    );
+    await expect(driver.assertAvailable()).rejects.toThrow(/hc-tui/);
+  });
+
+  it('never leaves an empty error reason when spawnPane fails silently', async () => {
+    const runner = new FakeRunner(() => ({
+      exitCode: 127,
+      stdout: '',
+      stderr: ''
+    }));
+    const driver = new HerdrDriver({ bin: 'hc', runner });
+
+    await expect(
+      driver.spawnPane({ name: 'pm', command: 'claude', cwd: '/tmp/.team' })
+    ).rejects.toThrow(/command exited with code 127/);
+  });
 });

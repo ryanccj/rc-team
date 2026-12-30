@@ -14,7 +14,7 @@
 
 **rc-team** is a lightweight virtual engineering team orchestrator and cross-project state manager for AI coding agents across **Antigravity**, **Claude Code**, **Codex**, and **Copilot CLI**. It pairs persistent **PM** and **TM** panes with ephemeral **Dev**, **DS**, and **QA** workers—keeping cross-project progress, external issue trackers, and approval gates cleanly separated from product repositories.
 
-- **[herdr](https://herdr.dev) — Terminal runtime & multi-node execution**: Keeps agent panes alive across disconnects, tracks real-time agent states (`idle`, `working`, `blocked`), and dispatches tasks to local or remote SSH/GPU nodes (`--on <host>`). Works identically under `herdr-app` (desktop) and `herdr` TUI (remote servers).
+- **[herdr-core](https://github.com/herdrdev/herdr-core) — Terminal runtime & multi-node execution**: Keeps agent panes alive across disconnects, tracks real-time agent states (`idle`, `working`, `blocked`), and dispatches tasks to local or remote SSH/GPU nodes (`--on <host>`). Works with `herdr-app` (desktop) and [`hc-tui`](https://github.com/followcat/hc-tui) / `rct attach` (remote SSH servers).
 - **[rc-flow](https://github.com/ryanccj/rc-flow) — Per-repository spec & delivery pipeline**: Serves as the underlying engineering protocol (`specs/`, `rc lint`, `/rc-explore` → `/rc-plan` → `/rc-gate` → `/rc-apply` → `/rc-review` → `/rc-pr` → `/rc-archive`, plus `/rc-research`) inside each managed repository.
 - **Dual-layer cross-project state (`~/.team/`)**: Uses Node.js built-in `node:sqlite` (WAL mode + `ledger.jsonl` export) to separate PM delivery **`status`** (`backlog | todo | in_progress | blocked | done`) from TM engineering **`stage`** (`none | explore | plan | gate | research | apply | review | pr | archive`) and a dependency-aware task DAG—with zero external database daemons.
 
@@ -43,7 +43,9 @@ flowchart TD
 
 ## Quick Start
 
-Requires **Node.js `>= 22.0.0`**, **[herdr](https://herdr.dev) (`hc`)**, and at least one supported AI CLI (`claude`, `codex`, `copilot`, or `agy`).
+Requires **Node.js `>= 22.0.0`**, **[herdr-core](https://github.com/herdrdev/herdr-core)**, and at least one supported AI CLI (`claude`, `codex`, `copilot`, or `agy`).
+
+> **Remote / SSH terminal UI**: `herdr` TUI is not compatible with `herdr-core`. On headless/SSH servers, install [`hc-tui`](https://github.com/followcat/hc-tui) directly (`curl -fsSL https://followcat.github.io/hc-tui/install.sh | sh`), or install `herdr-core` standalone (`curl -fsSL https://releases.herdr.dev/core/install.sh | sh`) and use `rc-team attach`.
 
 ```bash
 # Install globally from npm (exposes `rc-team` and short alias `rct`)
@@ -62,7 +64,7 @@ rc-team node add gpu-01 --ssh jupyter-gpu-node --caps gpu,cuda --max-jobs 1
 # Verify environment, projects, adapters, and SSH nodes
 rc-team doctor
 
-# Start persistent PM and TM panes via Herdr (visible in herdr-app or herdr TUI)
+# Start persistent PM and TM panes via herdr-core (visible in herdr-app or hc-tui)
 # In herdr-app, this opens labeled "PM" and "TM" tabs instantly (lazy bootstrap via ~/.team/AGENTS.md).
 rc-team up
 ```
@@ -76,7 +78,7 @@ rc-team up --layout split     # Switch live PM + TM into side-by-side panes (no 
 rc-team up --layout tab       # Switch back to separate PM and TM tabs (no restart)
 rc-team up tm                 # Reopen TM alone after closing it or typing /exit
 rc-team up tm --restart       # Restart TM with a fresh session or newly selected CLI
-rc-team attach pm             # Interactive attach on remote SSH / herdr TUI servers (Ctrl+\ detaches)
+rc-team attach pm             # Interactive attach on remote SSH servers (Ctrl+\ detaches)
 rc-team down                  # Stop and remove PM/TM panes cleanly
 rc-team clean --worktrees     # Remove finished zombie panes and stale .worktrees/
 ```
@@ -158,14 +160,14 @@ Custom CLI binaries or extra flags can also be declared under `agents:` in `~/.t
 | `rc-team use [role] [agent] [-m <model>] [--clear]` | View or switch active AI CLI globally or per role |
 | `rc-team project add\|list\|remove` | Manage allowed project repositories in `~/.team/projects.yaml` |
 | `rc-team node add\|list\|remove` | Manage local and remote SSH/GPU nodes in `~/.team/nodes.yaml` |
-| `rc-team doctor [--skip-ssh] [--json]` | Check Node, `hc`, AI CLIs, projects, adapters, and SSH reachability |
+| `rc-team doctor [--skip-ssh] [--json]` | Check Node, `herdr-core`, AI CLIs, projects, adapters, and SSH reachability |
 | `rc-team item create\|list\|show\|status\|stage` | Manage Work Items (PM `status` vs TM `stage`) |
 | `rc-team task create\|ready\|claim\|close [--cleanup]` | Manage TM execution DAG tasks with atomic claims, unblocking, and optional pane/worktree cleanup |
 | `rc-team tracker list\|import\|comment\|sync` | Fetch external issues into `ledger.db` or push gated updates back to Linear/GitHub/GitLab/Jira |
 | `rc-team remember <fact> [--scope] [--kind]` | Store cross-session decisions, preferences, or lessons |
 | `rc-team prime [-r <role>] [-p <project>]` | Output compact cross-session context briefing for a role pane |
 | `rc-team gate check\|action [--json]` | Evaluate `~/.team/gates.yaml` (`allow` vs `ask`) |
-| `rc-team up [pm\|tm] [--layout tab\|split\|headless] [--restart]` | Start, reopen, or rearrange persistent PM/TM panes via `hc` (and `herdr-app`) |
+| `rc-team up [pm\|tm] [--layout tab\|split\|headless] [--restart]` | Start, reopen, or rearrange persistent PM/TM panes via `herdr-core` (and `herdr-app`) |
 | `rc-team down [pm\|tm] [--all]` | Stop and remove managed PM/TM panes (and optionally active worker panes) |
 | `rc-team attach <pane>` | Attach interactively to a Herdr pane (`Ctrl+\` detaches) |
 | `rc-team clean [--worktrees]` | Remove finished zombie Herdr panes and stale `.worktrees/` |
@@ -192,7 +194,7 @@ Custom CLI binaries or extra flags can also be declared under `agents:` in `~/.t
 | **AI Harnesses** | `claude`, `codex`, `copilot`, `agy` | Custom command entries in `~/.team/config.yaml` (`agents:`) |
 | **Tracker Adapters (PM)** | `linear` (GraphQL API), `github` (`gh`), `gitlab` (`glab`), `jira` (pluggable CLI bridge) | User-local adapters or custom CLI wrappers under `~/.team/adapters/` |
 | **Forge Adapters (Dev/TM)** | `github` (`gh`), `gitlab` (`glab`) | Configured per project in `~/.team/projects.yaml` |
-| **Terminal Runtime** | `herdr-app` (desktop) & `herdr` TUI (local/SSH) via `hc` | Remote SSH nodes declared in `~/.team/nodes.yaml` |
+| **Terminal Runtime** | `herdr-app` (ADE) & `hc-tui` (third-party TUI) via `herdr-core` | Remote SSH nodes declared in `~/.team/nodes.yaml` |
 
 ## Optional: Herdr Sidebar Labels for Split Panes
 
@@ -226,13 +228,14 @@ Runtime state lives strictly in **`~/.team/`** (overridable via `RC_TEAM_HOME`),
 
 ## References
 
-`rc-team` synthesizes architectural patterns from four key open-source projects:
+`rc-team` builds on and synthesizes architectural patterns from these open-source projects:
 
 | Repository | Key Inspiration |
 | :--- | :--- |
 | [bmad-code-org/BMAD-METHOD](https://github.com/bmad-code-org/BMAD-METHOD) | Distilled role mental models (PM, Architect/TM, QA/Test Architect, Developer) and structured artifact handoffs without heavy multi-persona ceremony |
 | [gastownhall/beads](https://github.com/gastownhall/beads) *(orig. `steveyegge/beads`)* | Dependency-graph task ledger (`ready`, atomic `claim`, `close` unblocking), persistent `remember` memory, `prime` context injection, and JSONL interchange |
-| [herdrdev/herdr](https://github.com/herdrdev/herdr) (`hc`) | Agent-native terminal multiplexer with live `idle`/`working`/`blocked` status detection and remote `--on <machine>` SSH execution |
+| [herdrdev/herdr-core](https://github.com/herdrdev/herdr-core) | Agent-native persistent terminal runtime with live `idle`/`working`/`blocked` status detection and remote `--on <machine>` SSH execution |
+| [followcat/hc-tui](https://github.com/followcat/hc-tui) | Community terminal UI for `herdr-core` providing a live sidebar, tabs, and split panes over SSH |
 | [ryanccj/rc-flow](https://github.com/ryanccj/rc-flow) | Per-repository spec-driven pipeline (`specs/`, `rc lint`, Track A delivery + Track B `rc-research`), context isolation, and safe manifest-tracked updates |
 
 ## Development
